@@ -1,0 +1,87 @@
+const express = require('express');
+const tools = require('../tools');
+const { requireRole } = require('../auth/auth');
+const security = require('../security/security');
+
+const router = express.Router();
+
+router.get('/', (req, res) => {
+  res.json({ success: true, ...tools.snapshot() });
+});
+
+router.get('/confirmations', requireRole('admin'), (req, res) => {
+  res.json({ success: true, pending: tools.confirmations.list(), history: tools.confirmations.snapshot().history });
+});
+
+router.post('/kill-switch', requireRole('admin'), (req, res) => {
+  const reason = typeof (req.body || {}).reason === 'string' ? req.body.reason : '';
+  const snapshot = tools.killSwitch.engage(reason);
+  security.noteSystemEvent('kill_switch_engaged', `kill switch attivato: ${snapshot.reason}`);
+  res.json({ success: true, killSwitch: snapshot });
+});
+
+router.delete('/kill-switch', requireRole('admin'), (req, res) => {
+  const snapshot = tools.killSwitch.release();
+  security.noteSystemEvent('kill_switch_released', 'kill switch rilasciato');
+  res.json({ success: true, killSwitch: snapshot });
+});
+
+router.post('/confirmations/:id/confirm', requireRole('admin'), (req, res) => {
+  const verdict = tools.confirmations.confirm(req.params.id, req.identity);
+  if (!verdict.ok) {
+    return res.status(400).json({ success: false, error: verdict.reason });
+  }
+  res.json({ success: true, confirmed: verdict });
+});
+
+router.post('/confirmations/:id/reject', requireRole('admin'), (req, res) => {
+  const removed = tools.confirmations.reject(req.params.id);
+  if (!removed) {
+    return res.status(404).json({ success: false, error: 'richiesta di conferma inesistente' });
+  }
+  res.json({ success: true, rejected: true });
+});
+
+router.post('/:name/execute', requireRole('operator'), async (req, res) => {
+  const name = String(req.params.name);
+  const tool = tools.registry.get(name);
+  if (!tool) {
+    return res.status(404).json({ success: false, error: `tool "${name}" non registrato` });
+  }
+  if (!tool.enabled) {
+    return res.status(409).json({ success: false, error: `tool "${name}" disattivato` });
+  }
+  const args = req.body && typeof req.body.args === 'object' && req.body.args !== null ? req.body.args : {};
+  const schemaErrors = tools.registry.validateSchema(args, tool.args);
+  if (schemaErrors.length > 0) {
+    return res.status(400).json({ success: false, error: schemaErrors.join('; ') });
+  }
+
+  // Operazioni ad alto impatto: conferma umana obbligatoria prima dell'esecuzione.
+  if (tool.dangerLevel === 'high') {
+    const confirmationId = req.body && typeof req.body.confirmationId === 'string' ? req.body.confirmationId : null;
+    if (!confirmationId) {
+      const pendingRequest = tools.confirmations.request(name, args, req.identity);
+      return res.status(409).json({
+        success: false,
+        requiresConfirmation: true,
+        ...pendingRequest
+      });
+    }
+    const verdict = tools.confirmations.confirm(confirmationId, req.identity);
+    if (!verdict.ok) {
+      return res.status(403).json({ success: false, error: verdict.reason });
+    }
+  }
+
+  const result = await tools.runner.execute(name, args, req.identity);
+  if (!result.ok && (result.outcome === 'denied' || result.outcome === 'invalid_args')) {
+    return res.status(result.outcome === 'denied' ? 403 : 400).json({ success: false, error: result.error });
+  }
+  if (!result.ok && result.outcome === 'timeout') {
+    return res.status(504).json({ success: false, error: result.error });
+  }
+  res.json({ success: result.ok, ...result });
+});
+
+module.exports = router;
