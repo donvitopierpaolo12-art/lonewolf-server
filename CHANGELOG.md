@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.5.1 — Fase 17.1: politica di retry unica, validazione rigorosa AI_PROVIDERS/timeout/costi, TRUST_PROXY con CIDR (in corso, non ancora rilasciata)
+
+### Politica di retry UNICA (Fase 17.1)
+- ELIMINATO definitivamente il doppio livello di retry: `reasoningEngine.reason()` NON ritenta mai più `providerManager.chat()`. Il validator di output del reasoning engine è passato a `chat()` via `options.validate`: una risposta strutturalmente valida ma semanticamente rifiutata conta come un tentativo fallito della STESSA politica (retry per provider + backoff + fallback sulla catena).
+- Richieste HTTP totali per richiesta logica = SOMMA su ogni provider abilitato di (maxRetries + 1); prima: fino a (maxRetries+1)² nel caso "risposta rifiutata dal validator". `AI_MAX_RETRIES=0` -> UNA SOLA richiesta totale (verificato sui contatori HTTP reali).
+- `chat()` restituisce `attempts` (richieste HTTP effettuate per la richiesta logica): contatore usato dal reasoning engine per le statistiche e verificato comportamentalmente in `tests/aiReasoningRetry.test.js` (19 check: risposta accettata, rifiutata dal validator, non valida ripetuta, primo provider invalido + secondo valido, errori HTTP ripetuti, timeout, abort in backoff, fallback deterministico, budget su catena di 3 provider).
+
+### AI_PROVIDERS — validazione rigorosa e fail-fast (Fase 17.1)
+- PRIMA: JSON malformato diventava silenziosamente l'oggetto sentinella `{__invalid}` -> di fatto "nessun provider", senza errori. ORA: se `AI_PROVIDERS` è impostata deve essere rigorosamente valida, altrimenti l'avvio viene INTERROTTO con errore chiaro.
+- Regole: JSON valido, array, elementi oggetto; campi obbligatori `name`/`baseUrl`/`model`; nomi univoci; `baseUrl` URL http/https valido; campi opzionali tipizzati (`type`, `apiKeyEnv`, `enabled`, `timeoutMs`, `maxRetries`, costi). Nessun segreto nei messaggi d'errore.
+
+### Provider Manager — timeoutMs e costi rigorosi (Fase 17.1)
+- ELIMINATO `Number(p.timeoutMs) || config.ai.requestTimeoutMs` (stesso difetto `||` corretto in Fase 17 per l'env): ora `timeoutMs` assente -> timeout globale; presente deve essere intero in [100, 600000], altrimenti fail-fast. Negativi, decimali, stringhe, NaN, Infinity e fuori range rifiutati.
+- `costPer1kInput`/`costPer1kOutput`: devono essere numeri FINITI >= 0 (rifiutati NaN, Infinity, negativi, stringhe); assenti -> 0. Contabilizzazione costi invariata.
+- Validazione applicata anche a livello `config.js` (prima dell'uso) E `providerManager.js` (difesa in profondità); testata in `tests/config.test.js` (106 check) e `tests/aiProvider.test.js` (62 check).
+
+### TRUST_PROXY — CIDR IPv4/IPv6 e rifiuto valori arbitrari (Fase 17.1)
+- Ora accettati: `true`/`false`/`0`, numero di hop, parole chiave Express `loopback|linklocal|uniquelocal`, IP o CIDR IPv4/IPv6 VALIDI (anche in lista separata da virgole, es. `10.0.0.0/8, 172.16.0.0/12`, `2001:db8::/32`).
+- QUALSIASI altro valore (valori arbitrari, `True` maiuscolo, subnet malformate, prefissi > 32/> 128, IP impossibili) -> ERRORE fail-fast: non viene più passato silenziosamente a Express.
+
+### CI
+- Nuova suite `tests/aiReasoningRetry.test.js` inclusa nella pipeline (Node 20/22).
+
 ## 2.5.0 — Fase 17: configurazione hardening, doppio retry eliminato, durabilità persistenza (in corso, non ancora rilasciata)
 
 ### Configurazione — validazione rigorosa e fail-fast (Fase 17)

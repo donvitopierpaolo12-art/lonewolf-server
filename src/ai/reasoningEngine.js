@@ -1,4 +1,3 @@
-const config = require('../config');
 const eventBus = require('../events/eventBus');
 const providerManager = require('./providerManager');
 const validator = require('./responseValidator');
@@ -119,38 +118,41 @@ async function reason(input) {
         },
         ...context.get(sessionId).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
       ];
-      // DOPPIO RETRY ELIMINATO (Fase 17): providerManager.chat() gestisce GIA'
-      // retry per provider, backoff e fallback sull'intera catena. Il ciclo
-      // esterno NON ripete piu' chat() dopo un fallimento completo della
-      // catena (prima: fino a (maxRetries+1)^2 chiamate HTTP). Il ciclo esterno
-      // serve soltanto a ritentare quando il provider RISPONDE ma la risposta
-      // viene invalidata dal response validator (caso non coperto da chat()).
-      for (let attempt = 0; attempt <= config.ai.maxRetries; attempt += 1) {
-        started.attempts += 1;
-        const call = await providerManager.chat(messages);
-        if (call.ok) {
-          const check = validator.validate(call.content);
-          if (check.valid) {
-            started.outcomes.push('validata');
-            audit.provider = call.provider;
-            finalResult = {
-              text: check.sanitized,
-              mode: 'provider',
-              provider: call.provider,
-              usage: call.usage || null
-            };
-            break;
-          }
-          // Risposta ricevuta ma non utilizzabile: unico caso con retry esterno.
-          started.outcomes.push(`invalidata: ${check.problems.join('; ')}`);
-          if (attempt < config.ai.maxRetries) stats.retries += 1;
-          continue;
+      // POLITICA DI RETRY UNICA (Fase 17.1): TUTTO il retry vive nel Provider
+      // Manager. Il reasoning engine NON ritenta MAI: passa il proprio
+      // validator di output a chat() tramite options.validate, cosi' anche una
+      // risposta strutturalmente valida ma semanticamente non utilizzabile
+      // conta come un tentativo fallito (retry per provider + fallback sulla
+      // catena, stessa politica di ogni altro errore). Richieste HTTP totali
+      // per richiesta logica = SOMMA su ogni provider abilitato di
+      // (maxRetries + 1): nessuna moltiplicazione esterno x interno (prima:
+      // fino a (maxRetries+1)^2 chiamate). Esaurito il budget -> fallback
+      // deterministico, senza ulteriori richieste.
+      let testoValidato = null;
+      const call = await providerManager.chat(messages, {
+        validate: (content) => {
+          const check = validator.validate(content);
+          if (!check.valid) return { ok: false, reason: check.problems.join('; ') };
+          testoValidato = check.sanitized;
+          return { ok: true };
         }
-        // chat() ha gia' esaurito retry e fallback interni: ritentare subito
-        // con la stessa catena e' inutile -> fallback deterministico.
-        started.outcomes.push(`provider non disponibile: ${call.reason}`);
-        break;
+      });
+      started.attempts = call.attempts || 1;
+      if (call.ok) {
+        started.outcomes.push('validata');
+        audit.provider = call.provider;
+        finalResult = {
+          text: testoValidato,
+          mode: 'provider',
+          provider: call.provider,
+          usage: call.usage || null
+        };
+      } else {
+        started.outcomes.push(
+          `provider non disponibile dopo retry/fallback completi (${call.attempts} richieste HTTP): ${call.reason}`
+        );
       }
+      if (call.attempts > 1) stats.retries += call.attempts - 1;
       if (finalResult) {
         audit.steps.push(started);
         break;

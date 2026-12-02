@@ -7,6 +7,39 @@ const eventBus = require('../events/eventBus');
 // - Un provider diventa "operativo" SOLO dopo una chiamata reale andata a buon fine;
 //   finché non accade lo stato resta "non_verificato". Non vengono mai simulati risultati.
 
+// TIMEOUT PER PROVIDER (Fase 17.1): niente piu' `Number(x) || default`.
+// Se assente -> timeout globale config.ai.requestTimeoutMs; se presente deve
+// essere un intero nel range documentato [TIMEOUT_MIN, TIMEOUT_MAX]: negativi,
+// decimali, non numerici e fuori range INTERROMPONO l'avvio (fail-fast).
+const TIMEOUT_MIN = 100;
+const TIMEOUT_MAX = 600000;
+
+function parseProviderTimeoutMs(value, providerName) {
+  if (value === undefined || value === null) return config.ai.requestTimeoutMs;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < TIMEOUT_MIN || value > TIMEOUT_MAX) {
+    const ricevuto = typeof value === 'number' && !Number.isFinite(value) ? String(value) : JSON.stringify(value);
+    throw new Error(
+      `AI_PROVIDERS: timeoutMs non valido per il provider "${providerName}": ${ricevuto} (atteso intero da ${TIMEOUT_MIN} a ${TIMEOUT_MAX}; assente -> timeout globale AI_REQUEST_TIMEOUT_MS)`
+    );
+  }
+  return value;
+}
+
+// COSTI PER PROVIDER (Fase 17.1): numerici, FINITI e non negativi. NaN,
+// Infinity e valori negativi vengono rifiutati con errore chiaro (fail-fast);
+// assenti -> 0 (nessun costo inventato). La contabilizzazione esistente non
+// viene alterata: costi validi entrano nel calcolo invariato.
+function parseProviderCost(field, value, providerName) {
+  if (value === undefined || value === null) return 0;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    const ricevuto = typeof value === 'number' && !Number.isFinite(value) ? String(value) : JSON.stringify(value);
+    throw new Error(
+      `AI_PROVIDERS: ${field} non valido per il provider "${providerName}": ${ricevuto} (atteso numero finito >= 0)`
+    );
+  }
+  return value;
+}
+
 function parseProviders() {
   const raw = config.ai.providers;
   if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -18,13 +51,13 @@ function parseProviders() {
       baseUrl: String(p.baseUrl).replace(/\/+$/, ''),
       model: p.model,
       apiKeyEnv: p.apiKeyEnv || null,
-      timeoutMs: Number(p.timeoutMs) || config.ai.requestTimeoutMs,
+      timeoutMs: parseProviderTimeoutMs(p.timeoutMs, p.name),
       // SEMANTICA DI maxRetries (Fase 16.1): numero di TENTATIVI AGGIUNTIVI
       // dopo il primo. maxRetries=0 -> una sola chiamata; maxRetries=1 -> due
       // chiamate totali. Coerente con reasoningEngine (attempt 0..maxRetries).
       maxRetries: parseMaxRetries(p.maxRetries !== undefined ? p.maxRetries : config.ai.maxRetries, p.name),
-      costPer1kInput: Number(p.costPer1kInput) || 0,
-      costPer1kOutput: Number(p.costPer1kOutput) || 0,
+      costPer1kInput: parseProviderCost('costPer1kInput', p.costPer1kInput, p.name),
+      costPer1kOutput: parseProviderCost('costPer1kOutput', p.costPer1kOutput, p.name),
       enabled: p.enabled !== false
     }));
 }
@@ -219,6 +252,21 @@ async function callProvider(provider, messages, options = {}) {
     const content = verdict.content;
     const usage = verdict.usage;
 
+    // VALIDAZIONE DEL CHIAMANTE (Fase 17.1): dopo la validazione strutturale,
+    // il chiamante (es. reasoningEngine) puo' passare un proprio validator di
+    // contenuto tramite options.validate. Un rifiuto e' un tentativo FALLITO:
+    // niente contabilizzazione, niente stato "operativo", retry/fallback
+    // secondo la STESSA politica unica (nessun retry esterno parallelo).
+    if (typeof options.validate === 'function') {
+      const esito = options.validate(content);
+      if (!esito || esito.ok === false) {
+        const motivo = esito && esito.reason ? String(esito.reason).slice(0, 200) : 'motivo non specificato';
+        const err = new Error(`risposta rifiutata dal validatore del chiamante (provider ${provider.name}): ${motivo}`);
+        err.code = 'PROVIDER_VALIDATION';
+        throw err;
+      }
+    }
+
     stat.calls += 1;
     // Campi usage opzionali: mancanti -> 0, mai valori inventati.
     stat.tokensIn += Number(usage.prompt_tokens) || 0;
@@ -259,6 +307,13 @@ async function chat(messages, options = {}) {
   }
   const requested = options.provider ? chain.filter((p) => p.name === options.provider) : chain;
   const errors = [];
+  // BUDGET DELLA RICHIESTA LOGICA (Fase 17.1): TUTTO il retry vive qui.
+  // Il numero totale di richieste HTTP per una singola richiesta logica e'
+  // ESATTAMENTE la somma su ogni provider abilitato di (maxRetries + 1):
+  // nessun livello superiore ritenta, quindi non esiste alcuna
+  // moltiplicazione esterno x interno. Il contatore viene restituito al
+  // chiamante per verifica comportamentale.
+  let attempts = 0;
 
   for (const provider of requested) {
     const stat = getStats(provider.name);
@@ -271,9 +326,17 @@ async function chat(messages, options = {}) {
     // Coerente con reasoningEngine. Interruzione con successo al primo esito valido.
     const totalAttempts = provider.maxRetries + 1;
     for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+      attempts += 1;
       try {
         const result = await callProvider(provider, messages, options);
-        return { ok: true, content: result.content, provider: provider.name, usage: result.usage, mode: 'provider' };
+        return {
+          ok: true,
+          content: result.content,
+          provider: provider.name,
+          usage: result.usage,
+          mode: 'provider',
+          attempts
+        };
       } catch (err) {
         stat.failures += 1;
         stat.lastError = err.message;
@@ -286,7 +349,7 @@ async function chat(messages, options = {}) {
       }
     }
   }
-  return { ok: false, reason: errors.join(' | '), mode: 'fallback_esaurito' };
+  return { ok: false, reason: errors.join(' | '), mode: 'fallback_esaurito', attempts };
 }
 
 function snapshot() {

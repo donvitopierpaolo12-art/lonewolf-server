@@ -1,4 +1,5 @@
 const path = require('path');
+const net = require('net');
 
 // ============================================================
 // PARSER RIGOROSI (Fase 17) — nessun `Number(x) || default`.
@@ -89,17 +90,173 @@ function envJson(name) {
   }
 }
 
-// TRUST_PROXY (Fase 17): parsing esplicito e sicuro.
+// ============================================================
+// VALIDAZIONE RIGOROSA DI AI_PROVIDERS (Fase 17.1).
+// Prima: JSON malformato -> oggetto sentinella {__invalid} -> di fatto
+// "nessun provider", senza alcun errore esplicito (configurazione errata
+// trasformata silenziosamente in assenza di provider).
+// Ora: se AI_PROVIDERS e' impostata DEVE essere rigorosamente valida,
+// altrimenti l'avvio viene INTERROTTO (fail-fast) con messaggio chiaro.
+// Regole:
+//   - assente/vuota -> [] (nessun provider: modalita' deterministica);
+//   - JSON valido, array, ogni elemento oggetto;
+//   - campi obbligatori: name, baseUrl, model (stringhe non vuote);
+//   - nomi provider UNIVOCI;
+//   - baseUrl: URL valido con protocollo http o https;
+//   - campi opzionali tipizzati: type/apiKeyEnv stringhe, enabled booleano,
+//     timeoutMs intero in [100, 600000], maxRetries intero in [0, 10],
+//     costPer1kInput/Output numeri finiti >= 0;
+//   - NESSUN segreto nei messaggi d'errore: vengono citati solo il nome del
+//     provider e i valori dei campi non sensibili (mai il valore delle
+//     variabili d'ambiente referenziate da apiKeyEnv, mai il contenuto degli
+//     header di autenticazione).
+// ============================================================
+const PROVIDER_TIMEOUT_MIN = 100;
+const PROVIDER_TIMEOUT_MAX = 600000;
+const PROVIDER_MAX_RETRIES_LIMIT = 10; // sincronizzato con MAX_RETRIES_LIMIT di providerManager
+
+function descriviValore(value) {
+  if (typeof value === 'string') return `"${value}"`;
+  if (typeof value === 'number' && !Number.isFinite(value)) return String(value);
+  return JSON.stringify(value);
+}
+
+function validaCostoProvider(field, value, providerName) {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(
+      `AI_PROVIDERS non valida: provider "${providerName}": ${field} deve essere un numero finito >= 0 (ricevuto ${descriviValore(value)})`
+    );
+  }
+}
+
+function parseProvidersEnv(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`AI_PROVIDERS non valida: JSON malformato (${err.message})`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(
+      'AI_PROVIDERS non valida: deve essere un array di provider (es. [{"name":"p1","baseUrl":"https://api.esempio.com","model":"m"}])'
+    );
+  }
+  const seen = new Set();
+  for (const [index, p] of parsed.entries()) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) {
+      throw new Error(`AI_PROVIDERS non valida: elemento ${index} non e' un oggetto provider`);
+    }
+    const label = typeof p.name === 'string' && p.name.trim() !== '' ? p.name : `elemento ${index}`;
+    if (typeof p.name !== 'string' || p.name.trim() === '') {
+      throw new Error(`AI_PROVIDERS non valida: ${label}: campo obbligatorio "name" mancante o vuoto`);
+    }
+    if (seen.has(p.name)) {
+      throw new Error(`AI_PROVIDERS non valida: nome provider duplicato "${p.name}"`);
+    }
+    seen.add(p.name);
+    if (typeof p.baseUrl !== 'string' || p.baseUrl.trim() === '') {
+      throw new Error(`AI_PROVIDERS non valida: provider "${p.name}": campo obbligatorio "baseUrl" mancante o vuoto`);
+    }
+    let url;
+    try {
+      url = new URL(p.baseUrl);
+    } catch (err) {
+      throw new Error(`AI_PROVIDERS non valida: provider "${p.name}": "baseUrl" non e' un URL valido`);
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new Error(
+        `AI_PROVIDERS non valida: provider "${p.name}": "baseUrl" deve usare il protocollo http o https (ricevuto ${url.protocol})`
+      );
+    }
+    if (typeof p.model !== 'string' || p.model.trim() === '') {
+      throw new Error(`AI_PROVIDERS non valida: provider "${p.name}": campo obbligatorio "model" mancante o vuoto`);
+    }
+    if (p.type !== undefined && (typeof p.type !== 'string' || p.type.trim() === '')) {
+      throw new Error(`AI_PROVIDERS non valida: provider "${p.name}": "type" deve essere una stringa non vuota`);
+    }
+    if (p.apiKeyEnv !== undefined && (typeof p.apiKeyEnv !== 'string' || p.apiKeyEnv.trim() === '')) {
+      throw new Error(
+        `AI_PROVIDERS non valida: provider "${p.name}": "apiKeyEnv" deve essere il NOME di una variabile d'ambiente (stringa non vuota)`
+      );
+    }
+    if (p.enabled !== undefined && typeof p.enabled !== 'boolean') {
+      throw new Error(`AI_PROVIDERS non valida: provider "${p.name}": "enabled" deve essere un booleano`);
+    }
+    if (p.timeoutMs !== undefined) {
+      if (
+        typeof p.timeoutMs !== 'number' ||
+        !Number.isInteger(p.timeoutMs) ||
+        p.timeoutMs < PROVIDER_TIMEOUT_MIN ||
+        p.timeoutMs > PROVIDER_TIMEOUT_MAX
+      ) {
+        throw new Error(
+          `AI_PROVIDERS non valida: provider "${p.name}": timeoutMs non valido: ${descriviValore(p.timeoutMs)} (atteso intero da ${PROVIDER_TIMEOUT_MIN} a ${PROVIDER_TIMEOUT_MAX}; assente -> timeout globale AI_REQUEST_TIMEOUT_MS)`
+        );
+      }
+    }
+    if (p.maxRetries !== undefined) {
+      if (
+        typeof p.maxRetries !== 'number' ||
+        !Number.isInteger(p.maxRetries) ||
+        p.maxRetries < 0 ||
+        p.maxRetries > PROVIDER_MAX_RETRIES_LIMIT
+      ) {
+        throw new Error(
+          `AI_PROVIDERS non valida: provider "${p.name}": maxRetries non valido: ${descriviValore(p.maxRetries)} (atteso intero da 0 a ${PROVIDER_MAX_RETRIES_LIMIT}; semantica: tentativi AGGIUNTIVI dopo il primo)`
+        );
+      }
+    }
+    validaCostoProvider('costPer1kInput', p.costPer1kInput, p.name);
+    validaCostoProvider('costPer1kOutput', p.costPer1kOutput, p.name);
+  }
+  return parsed;
+}
+
+// TRUST_PROXY (Fase 17, esteso in 17.1): parsing esplicito e sicuro.
 //   'true'  -> 'loopback' (dietro reverse proxy locale);
-//   'false' / '0' / vuota -> false (il vecchio codice passava la STRINGA
-//          "false" a Express, che la interpretava come subnet);
+//   'false' / '0' / vuota / soli spazi -> false (il vecchio codice passava la
+//          STRINGA "false" a Express, che la interpretava come subnet);
 //   numero di hop ("1", "2") -> numero;
-//   altro -> subnet/CDN stringa passata così com'è (documentato).
+//   'loopback' | 'linklocal' | 'uniquelocal' -> parole chiave Express supportate;
+//   lista (separata da virgole) di IP o CIDR IPv4/IPv6 VALIDI -> passthrough;
+//   QUALSIASI altro valore -> ERRORE fail-fast: una configurazione non valida
+//   non viene piu' passata silenziosamente a Express (prima qualunque stringa
+//   arbitraria veniva accettata e interpretata come subnet senza match).
 function parseTrustProxy(raw) {
-  if (raw === undefined || raw === null || raw === '' || raw === 'false' || raw === '0') return false;
-  if (raw === 'true') return 'loopback';
-  if (/^[0-9]+$/.test(raw)) return Number(raw);
-  return raw;
+  if (raw === undefined || raw === null) return false;
+  const value = String(raw).trim();
+  if (value === '' || value === 'false' || value === '0') return false;
+  if (value === 'true') return 'loopback';
+  if (/^[0-9]+$/.test(value)) return Number(value);
+  if (value === 'loopback' || value === 'linklocal' || value === 'uniquelocal') return value;
+  // Lista di indirizzi/subnet: ogni token deve essere un IP o CIDR valido IPv4/IPv6.
+  const tokens = value
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0);
+  const tuttiValidi =
+    tokens.length > 0 &&
+    tokens.every((token) => {
+      const slash = token.indexOf('/');
+      const addr = slash === -1 ? token : token.slice(0, slash);
+      if (slash !== -1) {
+        const prefixRaw = token.slice(slash + 1);
+        if (!/^[0-9]+$/.test(prefixRaw)) return false;
+        const prefix = Number(prefixRaw);
+        const isV4 = net.isIPv4(addr);
+        const isV6 = net.isIPv6(addr);
+        if (isV4 && prefix > 32) return false;
+        if (isV6 && prefix > 128) return false;
+        return isV4 || isV6;
+      }
+      return net.isIPv4(addr) || net.isIPv6(addr);
+    });
+  if (tuttiValidi) return tokens.join(', ');
+  throw new Error(
+    `TRUST_PROXY non valido: "${raw}" (valori ammessi: true, false, 0, numero di hop, loopback|linklocal|uniquelocal, IP o CIDR IPv4/IPv6 separati da virgola)`
+  );
 }
 
 // MAX_PAYLOAD_BYTES (Fase 17): prima la configurazione era IGNORATA
@@ -157,7 +314,8 @@ const config = {
   },
   ai: {
     // AI_PROVIDERS: JSON array [{name,type,baseUrl,model,apiKeyEnv,timeoutMs,maxRetries,costPer1kInput,costPer1kOutput}]
-    providers: envJson('AI_PROVIDERS') || [],
+    // Validata RIGOROSAMENTE (Fase 17.1): configurazione non valida -> fail-fast all'avvio.
+    providers: parseProvidersEnv(process.env.AI_PROVIDERS),
     requestTimeoutMs: strictInt('AI_REQUEST_TIMEOUT_MS', process.env.AI_REQUEST_TIMEOUT_MS, {
       def: 20000,
       min: 100,
@@ -268,6 +426,15 @@ Object.defineProperty(module.exports, 'parseMaxRetriesEnv', { value: parseMaxRet
 Object.defineProperty(module.exports, 'strictInt', { value: strictInt, enumerable: false });
 Object.defineProperty(module.exports, 'parseTrustProxy', { value: parseTrustProxy, enumerable: false });
 Object.defineProperty(module.exports, 'parseMaxPayloadBytes', { value: parseMaxPayloadBytes, enumerable: false });
+Object.defineProperty(module.exports, 'parseProvidersEnv', { value: parseProvidersEnv, enumerable: false });
+Object.defineProperty(module.exports, 'AI_PROVIDERS_LIMITS', {
+  value: Object.freeze({
+    timeoutMin: PROVIDER_TIMEOUT_MIN,
+    timeoutMax: PROVIDER_TIMEOUT_MAX,
+    maxRetriesLimit: PROVIDER_MAX_RETRIES_LIMIT
+  }),
+  enumerable: false
+});
 Object.defineProperty(module.exports, 'AI_MAX_SESSIONS_LIMITS', {
   value: Object.freeze({ default: AI_MAX_SESSIONS_DEFAULT, min: AI_MAX_SESSIONS_MIN, max: AI_MAX_SESSIONS_MAX }),
   enumerable: false

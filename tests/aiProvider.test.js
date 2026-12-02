@@ -128,6 +128,7 @@ if (process.env[CHILD_FLAG] === '1') {
         sendJson(res, 200, '{"choices": [ NON JSON VALIDO');
         return;
       case 'hang':
+      case 'hang2':
         // Non risponde: il client deve interrompere con AbortController (timeout).
         return;
       case 'emptychoices':
@@ -460,6 +461,81 @@ if (process.env[CHILD_FLAG] === '1') {
         res.code !== 0 && /maxRetries non valido/.test(res.output)
       );
     }
+
+    console.log('--- TIMEOUTMS E COSTI PER PROVIDER: VALIDAZIONE RIGOROSA (Fase 17.1) ---');
+    // Difesa in profondita' a livello providerManager (indipendente dalla
+    // validazione di config.js): il figlio manipola config.ai.providers in
+    // memoria e richiede providerManager, che parsa i provider al require.
+    function childParses(field, value) {
+      const expr = `
+        const config = require('./src/config');
+        config.ai.providers = [{ name: 'bad', baseUrl: 'http://127.0.0.1:9/x', model: 'm', ${field}: ${value} }];
+        try {
+          require('./src/ai/providerManager');
+          console.log('NO_THROW');
+        } catch (err) {
+          console.log('THROWN: ' + err.message);
+        }
+      `;
+      const { spawnSync } = require('child_process');
+      const res = spawnSync(process.execPath, ['-e', expr], { encoding: 'utf8', timeout: 15000 });
+      return ((res.stdout || '') + (res.stderr || '')).trim();
+    }
+    const timeoutNonValidi = [
+      ['-5', 'negativo'],
+      ['1.5', 'decimale'],
+      ['"400"', 'stringa'],
+      ['50', 'sotto il minimo (100)'],
+      ['600001', 'sopra il massimo (600000)'],
+      ['NaN', 'NaN'],
+      ['Infinity', 'Infinity']
+    ];
+    for (const [value, label] of timeoutNonValidi) {
+      const out = childParses('timeoutMs', value);
+      check(
+        `timeoutMs ${label} -> rifiutato dal providerManager (fail-fast, niente "|| default")`,
+        out.startsWith('THROWN:') && /timeoutMs non valido/.test(out),
+        out.slice(0, 120)
+      );
+    }
+    const costiNonValidi = [
+      ['costPer1kInput', '-1', 'negativo'],
+      ['costPer1kInput', '"0.5"', 'stringa'],
+      ['costPer1kInput', 'NaN', 'NaN'],
+      ['costPer1kInput', 'Infinity', 'Infinity'],
+      ['costPer1kOutput', '-2.5', 'negativo'],
+      ['costPer1kOutput', '"1"', 'stringa'],
+      ['costPer1kOutput', 'NaN', 'NaN'],
+      ['costPer1kOutput', 'Infinity', 'Infinity']
+    ];
+    for (const [field, value, label] of costiNonValidi) {
+      const out = childParses(field, value);
+      check(
+        `${field} ${label} -> rifiutato dal providerManager (fail-fast)`,
+        out.startsWith('THROWN:') && new RegExp(`${field} non valido`).test(out),
+        out.slice(0, 120)
+      );
+    }
+    // timeoutMs ASSente -> timeout globale realmente cablato (verifica comportamentale).
+    const globalTimeout = await runChild({
+      AI_REQUEST_TIMEOUT_MS: '200',
+      AI_PROVIDERS: providerJson('gt', 'hang2', {}, { omitTimeout: true }),
+      ...KEY
+    });
+    check(
+      'timeoutMs assente -> usa il timeout GLOBALE (200ms) e la richiesta viene interrotta',
+      (await counts('hang2')) === 1 && globalTimeout.result.ok === false,
+      `requests=${await counts('hang2')}`
+    );
+    // timeoutMs valido per provider honored: 150ms su hang -> interruzione rapida.
+    const provTimeout = await runChild({
+      AI_PROVIDERS: providerJson('pt', 'hang2', { timeoutMs: 150, maxRetries: 0 }),
+      ...KEY
+    });
+    check(
+      'timeoutMs del provider (150ms) honored e distinto dal globale',
+      (await counts('hang2')) === 2 && provTimeout.result.ok === false
+    );
 
     console.log('--- PRECEDENZA maxRetries: PROVIDER > GLOBALE > DEFAULT (Fase 17) ---');
     // Semantica: tentativi AGGIUNTIVI -> totale atteso = valore + 1.

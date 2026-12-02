@@ -24,7 +24,8 @@ const { spawn, spawnSync } = require('child_process');
 
 // Parser puri letti dalla configurazione reale (non enumerati ma accessibili).
 const config = require('../src/config');
-const { strictInt, parseMaxRetriesEnv, parseMaxSessions, parseTrustProxy, parseMaxPayloadBytes } = config;
+const { strictInt, parseMaxRetriesEnv, parseMaxSessions, parseTrustProxy, parseMaxPayloadBytes, parseProvidersEnv } =
+  config;
 
 function throwsWith(fn, pattern) {
   try {
@@ -105,6 +106,53 @@ check("TRUST_PROXY '0' -> false", parseTrustProxy('0') === false);
 check('TRUST_PROXY assente -> false', parseTrustProxy(undefined) === false);
 check("TRUST_PROXY '2' -> 2 (numero di hop)", parseTrustProxy('2') === 2);
 check('TRUST_PROXY subnet -> passthrough', parseTrustProxy('10.0.0.0/8') === '10.0.0.0/8');
+
+console.log('--- TRUST_PROXY (Fase 17.1): CIDR IPv4/IPv6 e rifiuto valori arbitrari ---');
+check("'1' -> 1 (hop)", parseTrustProxy('1') === 1);
+check('soli spazi -> false (trattati come vuota)', parseTrustProxy('   ') === false);
+check("keyword Express 'uniquelocal' -> passthrough", parseTrustProxy('uniquelocal') === 'uniquelocal');
+check("keyword Express 'linklocal' -> passthrough", parseTrustProxy('linklocal') === 'linklocal');
+check('CIDR IPv4 valido -> passthrough', parseTrustProxy('192.168.0.0/16') === '192.168.0.0/16');
+check('IP IPv4 senza prefisso -> passthrough', parseTrustProxy('10.0.0.1') === '10.0.0.1');
+check('lista CIDR IPv4 -> passthrough', parseTrustProxy('10.0.0.0/8, 172.16.0.0/12') === '10.0.0.0/8, 172.16.0.0/12');
+check('CIDR IPv6 valido -> passthrough', parseTrustProxy('2001:db8::/32') === '2001:db8::/32');
+check('IPv6 senza prefisso -> passthrough', parseTrustProxy('::1') === '::1');
+check(
+  'IPv4-mapped IPv6 con prefisso -> passthrough',
+  parseTrustProxy('::ffff:192.168.0.1/112') === '::ffff:192.168.0.1/112'
+);
+check(
+  'prefisso IPv4 > 32 rifiutato (fail-fast)',
+  throwsWith(() => parseTrustProxy('10.0.0.0/33'), /TRUST_PROXY non valido/)
+);
+check(
+  'prefisso IPv6 > 128 rifiutato',
+  throwsWith(() => parseTrustProxy('2001:db8::/129'), /TRUST_PROXY non valido/)
+);
+check(
+  'ottetto > 255 rifiutato',
+  throwsWith(() => parseTrustProxy('999.0.0.0/8'), /TRUST_PROXY non valido/)
+);
+check(
+  'prefisso non numerico rifiutato',
+  throwsWith(() => parseTrustProxy('10.0.0.0/abc'), /TRUST_PROXY non valido/)
+);
+check(
+  'valore arbitrario rifiutato (prima passava a Express silenziosamente)',
+  throwsWith(() => parseTrustProxy('abc'), /TRUST_PROXY non valido/)
+);
+check(
+  "maiusscolo 'True' rifiutato (non e' un valore ammesso)",
+  throwsWith(() => parseTrustProxy('True'), /TRUST_PROXY non valido/)
+);
+check(
+  'lista con token non valido rifiutata',
+  throwsWith(() => parseTrustProxy('10.0.0.0/8, pippo'), /TRUST_PROXY non valido/)
+);
+check(
+  'IPv6 malformato rifiutato',
+  throwsWith(() => parseTrustProxy('2001:zz::/32'), /TRUST_PROXY non valido/)
+);
 check('payload assente -> 100kb', parseMaxPayloadBytes(undefined) === '100kb');
 check("payload '1mb' accettato", parseMaxPayloadBytes('1MB') === '1mb');
 check("payload '512b' accettato", parseMaxPayloadBytes('512b') === '512b');
@@ -126,6 +174,93 @@ check(
 check(
   '-1 / 0 / 1.5 / abc / 10001 rifiutati',
   ['-1', '0', '1.5', 'abc', '10001'].every((v) => !parseMaxSessions(v).ok)
+);
+
+console.log('--- AI_PROVIDERS (Fase 17.1): fail-fast rigoroso ---');
+const PROVIDER_VALIDO = JSON.stringify([
+  {
+    name: 'p1',
+    type: 'openai-compatible',
+    baseUrl: 'https://api.esempio.com/v1',
+    model: 'm',
+    apiKeyEnv: 'LONEWOLF_TEST_KEY',
+    timeoutMs: 500,
+    maxRetries: 2,
+    costPer1kInput: 0.5,
+    costPer1kOutput: 1,
+    enabled: true
+  }
+]);
+check('configurazione valida accettata', parseProvidersEnv(PROVIDER_VALIDO)[0].name === 'p1');
+check('variabile assente -> [] (modalita\u0300 deterministica)', parseProvidersEnv(undefined).length === 0);
+check('variabile vuota -> []', parseProvidersEnv('').length === 0);
+check('soli spazi -> []', parseProvidersEnv('   ').length === 0);
+check('array vuoto accettato', parseProvidersEnv('[]').length === 0);
+check(
+  'configurazione con SOLO campi obbligatori accettata',
+  parseProvidersEnv('[{"name":"p","baseUrl":"http://10.0.0.5:8000","model":"m"}]').length === 1
+);
+check(
+  'costo zero esplicito accettato',
+  parseProvidersEnv(
+    '[{"name":"p","baseUrl":"http://10.0.0.5:8000","model":"m","costPer1kInput":0,"costPer1kOutput":0}]'
+  )[0].costPer1kInput === 0
+);
+
+const providerNonValidi = [
+  ['{non-json', 'JSON malformato (prima diventava silenziosamente "nessun provider")'],
+  ['{"name":"p1"}', 'oggetto invece di array'],
+  ['"p1"', 'stringa invece di array'],
+  ['[null]', 'elemento nullo'],
+  ['["p1"]', 'elemento stringa invece di oggetto'],
+  ['[{}]', 'campo obbligatorio "name" mancante'],
+  ['[{"name":""}]', '"name" vuoto'],
+  ['[{"name":"p1"}]', 'campo obbligatorio "baseUrl" mancante'],
+  ['[{"name":"p1","baseUrl":"https://x.it"}]', 'campo obbligatorio "model" mancante'],
+  ['[{"name":"p1","baseUrl":"ftp://x.it","model":"m"}]', 'protocollo non http/https'],
+  ['[{"name":"p1","baseUrl":"non-e-un-url","model":"m"}]', 'baseUrl non e\u0300 un URL'],
+  [
+    '[{"name":"p1","baseUrl":"https://x.it","model":"m"},{"name":"p1","baseUrl":"https://y.it","model":"m"}]',
+    'nome provider duplicato'
+  ],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","timeoutMs":-1}]', 'timeoutMs negativo'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","timeoutMs":1.5}]', 'timeoutMs decimale'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","timeoutMs":"500"}]', 'timeoutMs stringa'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","timeoutMs":50}]', 'timeoutMs sotto il minimo (100)'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","timeoutMs":600001}]', 'timeoutMs sopra il massimo (600000)'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","maxRetries":-1}]', 'maxRetries negativo'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","maxRetries":1.5}]', 'maxRetries decimale'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","maxRetries":11}]', 'maxRetries oltre il limite (10)'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","costPer1kInput":-0.5}]', 'costo input negativo'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","costPer1kInput":"0.5"}]', 'costo input stringa'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","costPer1kOutput":1e400}]', 'costo output Infinity (1e400)'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","costPer1kOutput":-1}]', 'costo output negativo'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","enabled":"si"}]', 'enabled non booleano'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","type":7}]', 'type non stringa'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","apiKeyEnv":""}]', 'apiKeyEnv vuoto']
+];
+for (const [raw, label] of providerNonValidi) {
+  check(
+    `rifiutato (fail-fast): ${label}`,
+    throwsWith(() => parseProvidersEnv(raw), /^AI_PROVIDERS non valida/)
+  );
+}
+check(
+  'nessun segreto nei messaggi di errore (mai valori di variabili d\u2019ambiente)',
+  (() => {
+    try {
+      parseProvidersEnv(
+        '[{"name":"p1","baseUrl":"https://x.it","model":"m","apiKeyEnv":"LONEWOLF_SUPER_SECRET_VAR","timeoutMs":1.5}]'
+      );
+      return false;
+    } catch (err) {
+      return (
+        /timeoutMs non valido/.test(err.message) &&
+        !err.message.includes('SECRET') &&
+        !err.message.includes('LONEWOLF_SUPER')
+      );
+    }
+  })()
 );
 
 console.log('--- AVVIO REALE DEL PROCESSO (config letta da src/config) ---');
@@ -151,6 +286,35 @@ for (const [value, label] of invalidCases) {
   check(
     `avvio con AI_MAX_RETRIES=${value} (${label}) INTERROTTO con errore chiaro`,
     res.code !== 0 && /AI_MAX_RETRIES non valido/.test(res.out)
+  );
+}
+
+// AVVIO REALE con AI_PROVIDERS valide e non valide (Fase 17.1).
+const LOAD_PROVIDERS = "process.stdout.write(String(require('./src/config').ai.providers.length))";
+const provOk = runNode(LOAD_PROVIDERS, { AI_PROVIDERS: PROVIDER_VALIDO });
+check(
+  'avvio con AI_PROVIDERS valida -> 1 provider caricato',
+  provOk.code === 0 && provOk.out.trim() === '1',
+  `out=${provOk.out.trim().slice(0, 20)}`
+);
+const provEmpty = runNode(LOAD_PROVIDERS, { AI_PROVIDERS: '[]' });
+check(
+  'avvio con AI_PROVIDERS="[]" -> 0 provider (nessun errore)',
+  provEmpty.code === 0 && provEmpty.out.trim() === '0'
+);
+for (const [raw, label] of [
+  ['{non-json', 'JSON malformato'],
+  ['{"name":"p1"}', 'non-array'],
+  ['[{"name":"p1","baseUrl":"https://x.it","model":"m","timeoutMs":1.5}]', 'timeoutMs decimale'],
+  [
+    '[{"name":"p1","baseUrl":"https://x.it","model":"m"},{"name":"p1","baseUrl":"https://y.it","model":"m"}]',
+    'nome duplicato'
+  ]
+]) {
+  const res = runNode(LOAD_PROVIDERS, { AI_PROVIDERS: raw });
+  check(
+    `avvio con AI_PROVIDERS non valida (${label}) INTERROTTO con errore chiaro`,
+    res.code !== 0 && /AI_PROVIDERS non valida/.test(res.out)
   );
 }
 
