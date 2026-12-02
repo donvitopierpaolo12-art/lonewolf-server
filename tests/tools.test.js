@@ -289,6 +289,71 @@ async function main() {
     confirmations.snapshot().history.some((h) => h.type === 'consumed' && h.id === concReq.confirmationId)
   );
 
+  // G. Confronto parametri CANONICO: l'ordine delle proprieta JSON non conta.
+  const ordReq = confirmations.request(
+    'test.dangerous',
+    { action: 'o', extra: { a: 1, b: 2 } },
+    { id: 'op-1', role: 'operator' }
+  );
+  check(
+    'richiesta ordine-indipendente approvata',
+    confirmations.approve(ordReq.confirmationId, { id: 'admin-2', role: 'admin' }).ok === true
+  );
+  const ordConsume = confirmations.consume(ordReq.confirmationId, {
+    tool: 'test.dangerous',
+    args: { extra: { b: 2, a: 1 }, action: 'o' },
+    identity: { id: 'op-1', role: 'operator' }
+  });
+  check(
+    'consume con proprieta in ordine diverso ma stesso contenuto riuscito',
+    ordConsume.ok === true,
+    ordConsume.reason || ''
+  );
+
+  const nestingReq = confirmations.request(
+    'test.dangerous',
+    { action: 'n', list: [1, [2, 3]] },
+    { id: 'op-1', role: 'operator' }
+  );
+  confirmations.approve(nestingReq.confirmationId, { id: 'admin-2', role: 'admin' });
+  const nestingTampered = confirmations.consume(nestingReq.confirmationId, {
+    tool: 'test.dangerous',
+    args: { action: 'n', list: [[2, 3], 1] },
+    identity: { id: 'op-1', role: 'operator' }
+  });
+  check('manipolazione annidata (array riordinato) rifiutata', nestingTampered.ok === false);
+
+  // H. RIavvio e recupero: le richieste pending/approved sopravvivono, le
+  // scadute passano a expired, quelle terminali non sono ripristinate.
+  const persistReq = confirmations.request('test.dangerous', { action: 'p' }, { id: 'op-1', role: 'operator' });
+  confirmations.approve(persistReq.confirmationId, { id: 'admin-2', role: 'admin' });
+  config.tools.confirmationTtlMs = -1;
+  const persistExpired = confirmations.request('test.dangerous', { action: 'x' }, { id: 'op-1', role: 'operator' });
+  config.tools.confirmationTtlMs = originalTtl;
+  const persisted = confirmations.collect();
+  // Simula un riavvio: nuova istanza del modulo (stessa firma di restore).
+  const fresh = (() => {
+    delete require.cache[require.resolve('../src/tools/confirmations')];
+    return require('../src/tools/confirmations');
+  })();
+  fresh.restore(persisted);
+  check('richiesta approved ripristinata dopo il riavvio', fresh.getState(persistReq.confirmationId) === 'approved');
+  check(
+    'richiesta scaduta al ripristino -> expired (non utilizzabile)',
+    fresh.consume(persistExpired.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'x' },
+      identity: { id: 'op-1', role: 'operator' }
+    }).ok === false
+  );
+  const afterRestore = fresh.consume(persistReq.confirmationId, {
+    tool: 'test.dangerous',
+    args: { action: 'p' },
+    identity: { id: 'op-1', role: 'operator' }
+  });
+  check('consume su richiesta ripristinata riuscito', afterRestore.ok === true);
+  check('richiesta scaduta NON ripristinata come attiva', fresh.getState(persistExpired.confirmationId) === null);
+
   console.log('--- AUDIT ---');
   const audit = registry.auditTail(30);
   check('audit popolato', audit.length > 0);

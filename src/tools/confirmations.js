@@ -84,6 +84,20 @@ function isExpired(entry) {
   return Date.parse(entry.expiresAt) < Date.now();
 }
 
+// Confronto canonico dei parametri: indipendente dall'ORDINE delle proprieta
+// JSON e resistente a manipolazioni (chiavi ordinate ricorsivamente, tipi
+// rigorosi, undefined -> null). Due oggetti con lo stesso contenuto ma chiavi
+// in ordine diverso sono UGUALI; contenuti diversi restano DIVERSI.
+function canonicalJson(value) {
+  if (value === undefined || value === null) return 'null';
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? null : v)).join(',')}]`;
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k] === undefined ? null : value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 // B. approve() (alias confirm): richiede identità admin; pending -> approved.
 // NON consuma la richiesta e NON esegue il tool.
 function approve(id, identity) {
@@ -161,7 +175,7 @@ function consume(id, { tool, args, identity } = {}) {
   if (requester !== entry.requester) {
     return { ok: false, reason: 'richiedente non corrispondente alla richiesta approvata' };
   }
-  if (JSON.stringify(args || {}) !== JSON.stringify(entry.args || {})) {
+  if (canonicalJson(args || {}) !== canonicalJson(entry.args || {})) {
     return { ok: false, reason: 'parametri non corrispondenti alla richiesta approvata' };
   }
   // Claim atomico: stato -> consumed PRIMA di restituire il controllo. Eventuale
