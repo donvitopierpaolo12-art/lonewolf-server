@@ -109,7 +109,10 @@ function load() {
     } else {
       if (!tmp.missing) {
         lastVerdict = 'fresh (tmp non recuperabile)';
-        result.findings.push({ type: 'persist_incomplete', detail: "file temporaneo non valido scartato: nessun dato ripristinato" });
+        result.findings.push({
+          type: 'persist_incomplete',
+          detail: 'file temporaneo non valido scartato: nessun dato ripristinato'
+        });
       }
       lastVerdict = result.verdict = 'fresh';
       return result;
@@ -126,7 +129,10 @@ function load() {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       try {
         fs.renameSync(statePath, `${statePath}.corrupt-${stamp}`);
-        result.findings.push({ type: 'persist_corrupt', detail: `stato non leggibile o checksum errato: copia conservata in state.json.corrupt-${stamp}` });
+        result.findings.push({
+          type: 'persist_corrupt',
+          detail: `stato non leggibile o checksum errato: copia conservata in state.json.corrupt-${stamp}`
+        });
       } catch (err) {
         result.findings.push({ type: 'persist_error', detail: `stato corrotto e non rinominabile: ${err.message}` });
       }
@@ -155,12 +161,18 @@ function load() {
       data[name] = slice;
     } else if (slice) {
       sliceInvalid = true;
-      result.findings.push({ type: 'persist_sospetto', detail: `sezione "${name}" incongruente con il checksum registrato` });
+      result.findings.push({
+        type: 'persist_sospetto',
+        detail: `sezione "${name}" incongruente con il checksum registrato`
+      });
     }
   }
   if (sliceInvalid) {
     verdict = 'tamper';
-    result.findings.push({ type: 'persist_tamper', detail: 'sezione del registro incongruente con lo stato salvato: possibile manomissione' });
+    result.findings.push({
+      type: 'persist_tamper',
+      detail: 'sezione del registro incongruente con lo stato salvato: possibile manomissione'
+    });
   }
 
   if (verdict === 'incomplete' && !result.findings.some((f) => f.type === 'persist_incomplete')) {
@@ -175,14 +187,25 @@ function load() {
       const anchor = readJson(anchorPath).raw;
       if (!anchor) {
         verdict = 'incomplete';
-        result.findings.push({ type: 'persist_incomplete', detail: 'ancora esterna assente: possibile interruzione del salvataggio' });
+        result.findings.push({
+          type: 'persist_incomplete',
+          detail: 'ancora esterna assente: possibile interruzione del salvataggio'
+        });
       } else if (anchor.stateChecksum !== fileChecksum) {
         if (findAnchorInChain(anchor, data.guard.registry)) {
           verdict = 'incomplete';
-          result.findings.push({ type: 'persist_incomplete', detail: 'ancora esterna precedente al salvataggio dell\u2019ultimo stato: arresto avvenuto durante la scrittura' });
+          result.findings.push({
+            type: 'persist_incomplete',
+            detail:
+              'ancora esterna precedente al salvataggio dell\u2019ultimo stato: arresto avvenuto durante la scrittura'
+          });
         } else {
           verdict = 'tamper';
-          tamperFinding = { type: 'persist_tamper', detail: 'l\u2019ancora esterna non compare nella catena del registro e non corrisponde a nessuno stato salvato' };
+          tamperFinding = {
+            type: 'persist_tamper',
+            detail:
+              'l\u2019ancora esterna non compare nella catena del registro e non corrisponde a nessuno stato salvato'
+          };
           result.findings.push(tamperFinding);
         }
       } else {
@@ -191,15 +214,25 @@ function load() {
           verdict = 'ok';
         } else if (findAnchorInChain(anchor, data.guard.registry)) {
           verdict = 'incomplete';
-          result.findings.push({ type: 'persist_incomplete', detail: 'ancora esterna non allineata alla testa della catena' });
+          result.findings.push({
+            type: 'persist_incomplete',
+            detail: 'ancora esterna non allineata alla testa della catena'
+          });
         } else {
           verdict = 'tamper';
-          tamperFinding = { type: 'persist_tamper', detail: 'ancora esterna valida per questo stato ma il vertice registrato non \u00e8 pi\u00f9 presente nella catena: rimozioni sospette' };
+          tamperFinding = {
+            type: 'persist_tamper',
+            detail:
+              'ancora esterna valida per questo stato ma il vertice registrato non \u00e8 pi\u00f9 presente nella catena: rimozioni sospette'
+          };
           result.findings.push(tamperFinding);
         }
       }
     } else if (verdict === 'incomplete') {
-      result.findings.push({ type: 'persist_incomplete', detail: `stato recuperato dal file temporaneo (${path.basename(source)}): arresto avvenuto durante il salvataggio` });
+      result.findings.push({
+        type: 'persist_incomplete',
+        detail: `stato recuperato dal file temporaneo (${path.basename(source)}): arresto avvenuto durante il salvataggio`
+      });
     }
   }
 
@@ -207,9 +240,11 @@ function load() {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     try {
       fs.renameSync(source === statePath ? statePath : `${statePath}.tmp`, `${statePath}.suspect-${stamp}`);
-      (tamperFinding || result.findings[result.findings.length - 1]).detail += ` · copia di prova conservata in state.json.suspect-${stamp}`;
+      (tamperFinding || result.findings[result.findings.length - 1]).detail +=
+        ` · copia di prova conservata in state.json.suspect-${stamp}`;
     } catch (err) {
-      (tamperFinding || result.findings[result.findings.length - 1]).detail += ` · copia di prova non rinominabile: ${err.message}`;
+      (tamperFinding || result.findings[result.findings.length - 1]).detail +=
+        ` · copia di prova non rinominabile: ${err.message}`;
     }
   }
 

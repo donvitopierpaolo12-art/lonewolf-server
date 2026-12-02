@@ -6,7 +6,12 @@ function middleware(req, res, next) {
   if (origin) {
     const requestOrigin = req.get('origin');
     if (requestOrigin) {
-      const allowed = origin === '*' || origin.split(',').map((o) => o.trim()).includes(requestOrigin);
+      const allowed =
+        origin === '*' ||
+        origin
+          .split(',')
+          .map((o) => o.trim())
+          .includes(requestOrigin);
       if (allowed) {
         res.setHeader('Access-Control-Allow-Origin', requestOrigin);
         res.setHeader('Vary', 'Origin');

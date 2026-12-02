@@ -103,9 +103,10 @@ async function callProvider(provider, messages) {
       throw err;
     }
     const body = await res.json();
-    const content = body && body.choices && body.choices[0] && body.choices[0].message
-      ? String(body.choices[0].message.content || '')
-      : '';
+    const content =
+      body && body.choices && body.choices[0] && body.choices[0].message
+        ? String(body.choices[0].message.content || '')
+        : '';
     const usage = body.usage || {};
 
     stat.calls += 1;
@@ -122,7 +123,12 @@ async function callProvider(provider, messages) {
     stat.lastSuccessAt = new Date().toISOString();
     stat.lastError = null;
 
-    eventBus.publish('ai', { scope: 'provider_call', provider: provider.name, ok: true, latencyMs: stat.lastLatencyMs });
+    eventBus.publish('ai', {
+      scope: 'provider_call',
+      provider: provider.name,
+      ok: true,
+      latencyMs: stat.lastLatencyMs
+    });
     return { content, usage };
   } finally {
     clearTimeout(timer);
@@ -133,7 +139,11 @@ async function callProvider(provider, messages) {
 async function chat(messages, options = {}) {
   const chain = configured();
   if (chain.length === 0) {
-    return { ok: false, reason: 'nessun provider AI configurato (imposta AI_PROVIDERS e le relative API key)', mode: 'nessuno' };
+    return {
+      ok: false,
+      reason: 'nessun provider AI configurato (imposta AI_PROVIDERS e le relative API key)',
+      mode: 'nessuno'
+    };
   }
   const requested = options.provider ? chain.filter((p) => p.name === options.provider) : chain;
   const errors = [];

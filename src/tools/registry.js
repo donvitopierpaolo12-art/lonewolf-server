@@ -33,7 +33,8 @@ function validateSchema(args, schema) {
 
 function register(def) {
   const errors = [];
-  if (!def || typeof def.name !== 'string' || !/^[a-z][a-z0-9._-]{2,40}$/.test(def.name)) errors.push('nome tool non valido');
+  if (!def || typeof def.name !== 'string' || !/^[a-z][a-z0-9._-]{2,40}$/.test(def.name))
+    errors.push('nome tool non valido');
   if (!def || typeof def.handler !== 'function') errors.push('handler mancante');
   if (!def || !DANGER_LEVELS.includes(def.dangerLevel)) errors.push('dangerLevel deve essere low|medium|high');
   if (!def || !Array.isArray(def.args)) errors.push('schema args mancante');
@@ -92,7 +93,8 @@ function checkPermission(tool, role) {
   const required = ROLE_PERMISSIONS[tool.permissions];
   if (!required) return { allowed: true };
   const level = ROLE_PERMISSIONS[role] || 0;
-  if (level < required) return { allowed: false, reason: `ruolo "${role}" insufficiente (richiesto: ${tool.permissions})` };
+  if (level < required)
+    return { allowed: false, reason: `ruolo "${role}" insufficiente (richiesto: ${tool.permissions})` };
   return { allowed: true };
 }
 
@@ -123,4 +125,18 @@ function restore(data) {
 persist.registerCollector('toolsAudit', collect);
 persist.registerValidator('toolsAudit', (data) => Boolean(data && Array.isArray(data.audit)));
 
-module.exports = { register, list, get, setEnabled, checkPermission, validateSchema, logAudit, auditTail, snapshot, collect, restore, killSwitch, stats };
+module.exports = {
+  register,
+  list,
+  get,
+  setEnabled,
+  checkPermission,
+  validateSchema,
+  logAudit,
+  auditTail,
+  snapshot,
+  collect,
+  restore,
+  killSwitch,
+  stats
+};

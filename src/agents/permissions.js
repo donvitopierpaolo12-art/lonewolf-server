@@ -14,11 +14,7 @@ const ROLES = {
   guard: {
     name: 'LONEWOLF GUARD',
     description: 'Analisi degli eventi di sicurezza, rilevamento anomalie e tentativi ripetuti',
-    permissions: [
-      'read_security_events',
-      'log_activity',
-      'report_to_core'
-    ]
+    permissions: ['read_security_events', 'log_activity', 'report_to_core']
   },
   analyst: {
     name: 'LONEWOLF ANALYST',

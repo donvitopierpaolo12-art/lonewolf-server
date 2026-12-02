@@ -6,7 +6,8 @@ const persist = require('../persist/stateStore');
 const memory = [];
 
 function remember(entry) {
-  if (!entry || typeof entry.lesson !== 'string' || entry.lesson.trim().length === 0) return { ok: false, reason: 'lezione non valida' };
+  if (!entry || typeof entry.lesson !== 'string' || entry.lesson.trim().length === 0)
+    return { ok: false, reason: 'lezione non valida' };
   const item = {
     id: `mem-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`,
     ts: new Date().toISOString(),
@@ -42,7 +43,12 @@ function collect() {
 function restore(data) {
   if (!data || !Array.isArray(data.memory)) return;
   for (const item of data.memory) {
-    if (item && typeof item.lesson === 'string' && typeof item.ts === 'string' && memory.length < config.ai.memoryLimit) {
+    if (
+      item &&
+      typeof item.lesson === 'string' &&
+      typeof item.ts === 'string' &&
+      memory.length < config.ai.memoryLimit
+    ) {
       memory.push({
         id: String(item.id || `mem-restored-${memory.length}`),
         ts: item.ts,

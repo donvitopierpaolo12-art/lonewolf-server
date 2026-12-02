@@ -12,4 +12,12 @@ function snapshot() {
   };
 }
 
-module.exports = { reason: reasoning.reason, snapshot, restoreMemory: reasoning.restoreMemory, providerManager, memoryManager, context, validator };
+module.exports = {
+  reason: reasoning.reason,
+  snapshot,
+  restoreMemory: reasoning.restoreMemory,
+  providerManager,
+  memoryManager,
+  context,
+  validator
+};

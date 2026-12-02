@@ -24,7 +24,7 @@ const config = {
     suspiciousThreshold: Number(process.env.SUSPICIOUS_THRESHOLD) || 8,
     maxPayloadBytes: process.env.MAX_PAYLOAD_BYTES || '100kb',
     // 'true' -> 'loopback' (dietro reverse proxy locale); oppure numero di hop oppure false
-    trustProxy: process.env.TRUST_PROXY === 'true' ? 'loopback' : (process.env.TRUST_PROXY || false),
+    trustProxy: process.env.TRUST_PROXY === 'true' ? 'loopback' : process.env.TRUST_PROXY || false,
     corsOrigin: process.env.CORS_ORIGIN || null
   },
   auth: {

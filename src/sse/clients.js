@@ -20,7 +20,10 @@ module.exports = {
       } catch (err) {
         try {
           res.destroy();
-        } catch (ignored) {}
+        } catch (destroyErr) {
+          // Il client è già irreperibile: nessun'altra azione è possibile.
+          console.error('[SSE] chiusura forzata fallita:', destroyErr && destroyErr.message);
+        }
       }
     });
     return list.length;

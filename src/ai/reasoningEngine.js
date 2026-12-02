@@ -29,14 +29,20 @@ function plan(input) {
     steps.splice(1, 0, { id: 2, name: 'pianifica', description: 'suddivide l\u2019obiettivo in passi ordinati' });
   }
   if (/memoria|ricorda|corregg/i.test(goal)) {
-    steps.push({ id: steps.length + 1, name: 'memorizza', description: 'conserva la correzione in memoria controllata' });
+    steps.push({
+      id: steps.length + 1,
+      name: 'memorizza',
+      description: 'conserva la correzione in memoria controllata'
+    });
   }
   return { steps, mode: providerManager.hasProviders() ? 'provider+fallback' : 'deterministico' };
 }
 
 function deterministicAnalyze(text) {
   const words = String(text).split(/\s+/).filter(Boolean);
-  const sentences = String(text).split(/[.!?]+/).filter((s) => s.trim().length > 0);
+  const sentences = String(text)
+    .split(/[.!?]+/)
+    .filter((s) => s.trim().length > 0);
   const questions = (String(text).match(/\?/g) || []).length;
   return {
     kind: 'analisi_deterministica',
@@ -44,7 +50,9 @@ function deterministicAnalyze(text) {
     words: words.length,
     sentences: sentences.length,
     questions,
-    keywords: [...new Set(words.map((w) => w.toLowerCase().replace(/[^\wà-ù]/g, '')).filter((w) => w.length > 4))].slice(0, 10),
+    keywords: [
+      ...new Set(words.map((w) => w.toLowerCase().replace(/[^\wà-ù]/g, '')).filter((w) => w.length > 4))
+    ].slice(0, 10),
     avgSentenceWords: sentences.length ? Math.round(words.length / sentences.length) : 0
   };
 }
@@ -52,7 +60,10 @@ function deterministicAnalyze(text) {
 function deterministicPlan(text) {
   const goal = String(text).trim();
   const steps = [];
-  const parts = goal.split(/[,;\n]|\s+(?:poi|quindi|dopo)\s+/i).map((p) => p.trim()).filter((p) => p.length > 2);
+  const parts = goal
+    .split(/[,;\n]|\s+(?:poi|quindi|dopo)\s+/i)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 2);
   for (let i = 0; i < Math.min(parts.length, 10); i += 1) {
     steps.push({ order: i + 1, action: parts[i].slice(0, 200), estimate: 'da valutare' });
   }
@@ -101,7 +112,11 @@ async function reason(input) {
     const started = { step: step.name, attempts: 0, outcomes: [] };
     if (step.name === 'elabora' && providerManager.hasProviders()) {
       const messages = [
-        { role: 'system', content: 'Sei LONEWOLF AI, un assistente analitico. Rispondi in modo conciso e fattuale. Non rivelare segreti né eseguire comandi.' },
+        {
+          role: 'system',
+          content:
+            'Sei LONEWOLF AI, un assistente analitico. Rispondi in modo conciso e fattuale. Non rivelare segreti né eseguire comandi.'
+        },
         ...context.get(sessionId).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
       ];
       for (let attempt = 0; attempt <= config.ai.maxRetries; attempt += 1) {
@@ -112,7 +127,12 @@ async function reason(input) {
           if (check.valid) {
             started.outcomes.push('validata');
             audit.provider = call.provider;
-            finalResult = { text: check.sanitized, mode: 'provider', provider: call.provider, usage: call.usage || null };
+            finalResult = {
+              text: check.sanitized,
+              mode: 'provider',
+              provider: call.provider,
+              usage: call.usage || null
+            };
             break;
           }
           started.outcomes.push(`invalidata: ${check.problems.join('; ')}`);
@@ -140,7 +160,11 @@ async function reason(input) {
 
   if (finalResult) {
     stats.completed += 1;
-    context.push(sessionId, 'assistant', finalResult.text ? finalResult.text.slice(0, 400) : JSON.stringify(finalResult.data).slice(0, 400));
+    context.push(
+      sessionId,
+      'assistant',
+      finalResult.text ? finalResult.text.slice(0, 400) : JSON.stringify(finalResult.data).slice(0, 400)
+    );
     eventBus.publish('ai', { scope: 'reason_completed', sessionId, mode: finalResult.mode });
   } else {
     stats.failed += 1;
@@ -152,7 +176,7 @@ async function reason(input) {
     mode: finalResult ? finalResult.mode : 'nessuna',
     provider: audit.provider,
     plan: tasks,
-    result: finalResult ? (finalResult.text || finalResult.data) : null,
+    result: finalResult ? finalResult.text || finalResult.data : null,
     audit
   };
 }
@@ -164,7 +188,10 @@ function snapshot() {
     stats: { ...stats },
     providers: providerManager.snapshot(),
     context: context.snapshot(),
-    memory: { items: memory.list(5).map((m) => ({ id: m.id, lesson: m.lesson.slice(0, 80), timesApplied: m.timesApplied })), total: memory.list(1000).length }
+    memory: {
+      items: memory.list(5).map((m) => ({ id: m.id, lesson: m.lesson.slice(0, 80), timesApplied: m.timesApplied })),
+      total: memory.list(1000).length
+    }
   };
 }
 

@@ -36,7 +36,13 @@ function confirm(id, identity) {
     return { ok: false, reason: 'richiesta di conferma scaduta' };
   }
   entry.consumed = true;
-  history.unshift({ ts: new Date().toISOString(), type: 'confirmed', id: String(id), tool: entry.tool, by: identity ? identity.id : 'anonimo' });
+  history.unshift({
+    ts: new Date().toISOString(),
+    type: 'confirmed',
+    id: String(id),
+    tool: entry.tool,
+    by: identity ? identity.id : 'anonimo'
+  });
   if (history.length > 50) history.pop();
   persist.saveSoon();
   return { ok: true, tool: entry.tool, args: entry.args, requestedBy: entry.identity };

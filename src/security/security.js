@@ -20,6 +20,7 @@ const ANOMALY_PATTERNS = [
   { name: 'path_traversal', regex: /(?:^|[?&=/])\.\.(?:\/|\\|%2f|%5c)/i },
   { name: 'xss', regex: /<script|javascript:|onerror\s*=/i },
   { name: 'sql_injection', regex: /('|%27)\s*(or|union|select)\s|union\s+select|;\s*drop\s+table/i },
+  // eslint-disable-next-line no-control-regex -- la regex rileva INTENZIONALMENTE caratteri di controllo C0 (esclusi \t\n\r) come payload anomalo
   { name: 'control_chars', regex: /[\x00-\x08\x0b\x0c\x0e-\x1f]/ }
 ];
 
@@ -159,7 +160,11 @@ function guard(req, res, next) {
     } else {
       window.count += 1;
       if (window.count > config.security.maxRequests) {
-        block(ip, `Rate limit: oltre ${config.security.maxRequests} richieste in ${config.security.windowMs / 1000}s`, now);
+        block(
+          ip,
+          `Rate limit: oltre ${config.security.maxRequests} richieste in ${config.security.windowMs / 1000}s`,
+          now
+        );
         counters.blockedRequests += 1;
         recordEvent('blocked_request', ip, 'Richiesta rifiutata: superato il rate limit');
         observe('rate_limit_block', ip, 'Richiesta rifiutata: superato il rate limit');
@@ -354,7 +359,9 @@ function startCleanup() {
 }
 
 persist.registerCollector('security', collect);
-persist.registerValidator('security', (data) => Boolean(data && (data.counters || data.blocked || Array.isArray(data.log))));
+persist.registerValidator('security', (data) =>
+  Boolean(data && (data.counters || data.blocked || Array.isArray(data.log)))
+);
 
 module.exports = {
   guard,

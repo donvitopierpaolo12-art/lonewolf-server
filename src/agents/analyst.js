@@ -13,10 +13,16 @@ function analyze(payload) {
     const outliers = numbers.filter((n) => Math.abs(n - median) > median * 5 && median !== 0);
     if (outliers.length > 0) anomalies.push(`${outliers.length} valori numerici anomali rispetto alla mediana`);
   }
-  if (text.length > 0 && text === text.toUpperCase() && /[A-Z]{10,}/.test(text)) anomalies.push('testo tutto in maiuscolo: possibile anomalia di forma');
+  if (text.length > 0 && text === text.toUpperCase() && /[A-Z]{10,}/.test(text))
+    anomalies.push('testo tutto in maiuscolo: possibile anomalia di forma');
   return {
     agent: 'analyst',
-    stats: { chars: text.length, words: words.length, numbers: numbers.length, uniqueRatio: Math.round(uniqueRatio * 100) / 100 },
+    stats: {
+      chars: text.length,
+      words: words.length,
+      numbers: numbers.length,
+      uniqueRatio: Math.round(uniqueRatio * 100) / 100
+    },
     anomalies,
     confidence: words.length > 0 ? 0.6 : 0.2
   };

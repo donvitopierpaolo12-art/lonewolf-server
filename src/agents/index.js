@@ -49,7 +49,11 @@ function pushState(immediate = false) {
   eventBus.publish('agents', {
     scope: 'snapshot',
     core: { status: core.status.status, activity: core.status.currentActivity },
-    guard: { status: guard.status.status, activity: guard.status.currentActivity, threatLevel: guard.status.threatLevel }
+    guard: {
+      status: guard.status.status,
+      activity: guard.status.currentActivity,
+      threatLevel: guard.status.threatLevel
+    }
   });
 }
 

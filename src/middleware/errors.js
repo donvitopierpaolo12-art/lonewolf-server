@@ -40,8 +40,7 @@ function errorHandler(err, req, res, next) {
     return next(err);
   }
 
-  const isApi = req.path.startsWith('/api') ||
-    (req.accepts(['html', 'json']) === 'json');
+  const isApi = req.path.startsWith('/api') || req.accepts(['html', 'json']) === 'json';
 
   if (isApi) {
     return res.status(err.status || 500).json({

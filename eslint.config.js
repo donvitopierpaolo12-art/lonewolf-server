@@ -1,4 +1,5 @@
 const js = require('@eslint/js');
+const globals = require('globals');
 
 module.exports = [
   {
@@ -10,19 +11,9 @@ module.exports = [
       ecmaVersion: 2022,
       sourceType: 'commonjs',
       globals: {
-        require: 'readonly',
-        module: 'writable',
-        process: 'readonly',
-        console: 'readonly',
-        fetch: 'readonly',
-        Buffer: 'readonly',
-        AbortController: 'readonly',
-        setTimeout: 'readonly',
-        setInterval: 'readonly',
-        clearTimeout: 'readonly',
-        clearInterval: 'readonly',
-        URL: 'readonly',
-        TextEncoder: 'readonly'
+        // Globali Node.js completi (incluse __dirname, setImmediate, TextDecoder,
+        // TextEncoder, Buffer, process, URL, AbortController, fetch).
+        ...globals.node
       }
     },
     rules: {

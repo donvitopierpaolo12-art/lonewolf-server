@@ -2,7 +2,10 @@
 
 function analyze(payload) {
   const goal = String(payload.input || payload.description || '').trim();
-  const segments = goal.split(/[,;\n]|\s+(?:poi|quindi|dopo|e\s+poi)\s+/i).map((s) => s.trim()).filter((s) => s.length > 2);
+  const segments = goal
+    .split(/[,;\n]|\s+(?:poi|quindi|dopo|e\s+poi)\s+/i)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 2);
   const priorityKeywords = /urgente|critico|subito|priorit|security|sicurezza/i;
   const steps = segments.slice(0, 10).map((segment, i) => ({
     order: i + 1,
@@ -11,7 +14,12 @@ function analyze(payload) {
     dependsOn: i > 0 ? [i] : []
   }));
   if (steps.length === 0) {
-    steps.push({ order: 1, action: goal.slice(0, 200) || 'obiettivo non specificato', priority: 'normale', dependsOn: [] });
+    steps.push({
+      order: 1,
+      action: goal.slice(0, 200) || 'obiettivo non specificato',
+      priority: 'normale',
+      dependsOn: []
+    });
   }
   return {
     agent: 'planner',

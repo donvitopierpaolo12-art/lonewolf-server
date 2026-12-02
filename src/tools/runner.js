@@ -86,7 +86,11 @@ function execute(name, args, identity, options = {}) {
             identity: identity && identity.id ? identity.id : 'anonimo',
             outcome: 'output_too_large'
           });
-          resolve({ ok: false, outcome: 'output_too_large', error: `output oltre ${config.tools.maxOutputBytes} byte` });
+          resolve({
+            ok: false,
+            outcome: 'output_too_large',
+            error: `output oltre ${config.tools.maxOutputBytes} byte`
+          });
           return;
         }
         stats.executed += 1;
@@ -97,7 +101,14 @@ function execute(name, args, identity, options = {}) {
           outcome: 'executed',
           durationMs: Date.now() - started
         });
-        resolve({ ok: true, outcome: 'executed', tool: name, version: tool.version, durationMs: Date.now() - started, result });
+        resolve({
+          ok: true,
+          outcome: 'executed',
+          tool: name,
+          version: tool.version,
+          durationMs: Date.now() - started,
+          result
+        });
       })
       .catch((err) => {
         if (settled) return;
@@ -118,7 +129,10 @@ function execute(name, args, identity, options = {}) {
 
 function snapshot() {
   return {
-    runner: { ...stats, limits: { executionTimeoutMs: config.tools.executionTimeoutMs, maxOutputBytes: config.tools.maxOutputBytes } },
+    runner: {
+      ...stats,
+      limits: { executionTimeoutMs: config.tools.executionTimeoutMs, maxOutputBytes: config.tools.maxOutputBytes }
+    },
     killSwitch: killSwitch.snapshot()
   };
 }

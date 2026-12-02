@@ -94,4 +94,15 @@ function restore(data) {
 persist.registerCollector('killSwitch', collect);
 persist.registerValidator('killSwitch', (data) => Boolean(data && typeof data.active === 'boolean'));
 
-module.exports = { engage, release, revokePermission, grantPermission, revokeAgent, grantAgent, canExecute, snapshot, collect, restore };
+module.exports = {
+  engage,
+  release,
+  revokePermission,
+  grantPermission,
+  revokeAgent,
+  grantAgent,
+  canExecute,
+  snapshot,
+  collect,
+  restore
+};

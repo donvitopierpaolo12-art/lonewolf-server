@@ -40,13 +40,22 @@ async function main() {
   check('clear azzera la sessione', context.get('sess1').length === 0);
 
   console.log('--- MEMORY MANAGER ---');
-  const stored = memory.remember({ lesson: 'Le risposte su prezzi vanno sempre verificate su fonte ufficiale', source: 'test' });
+  const stored = memory.remember({
+    lesson: 'Le risposte su prezzi vanno sempre verificate su fonte ufficiale',
+    source: 'test'
+  });
   check('memoria accetta lezione valida', stored.ok === true);
   check('memoria rifiuta lezione vuota', memory.remember({ lesson: '   ' }).ok === false);
-  check('lezione elencata', memory.list(10).some((m) => m.lesson.includes('prezzi')));
+  check(
+    'lezione elencata',
+    memory.list(10).some((m) => m.lesson.includes('prezzi'))
+  );
 
   console.log('--- REASONING ENGINE (deterministico) ---');
-  const result = await ai.reason({ goal: 'Pianifica lancio prodotto: preparare presentazione, poi demo, quindi follow-up', sessionId: 'test-1' });
+  const result = await ai.reason({
+    goal: 'Pianifica lancio prodotto: preparare presentazione, poi demo, quindi follow-up',
+    sessionId: 'test-1'
+  });
   check('reasoning completa', result.ok === true, `mode=${result.mode}`);
   check('modalità dichiarata onestamente (deterministica)', result.mode === 'deterministico');
   check('piano generato con più passi', result.plan.steps.length >= 3);
@@ -60,7 +69,10 @@ async function main() {
 
   console.log('--- SNAPSHOT ONESTO ---');
   const snap = ai.snapshot();
-  check('nessun provider dichiarato operativo senza chiamata reale', snap.engine.providers.providers.every((p) => p.status !== 'operativo' || p.lastSuccessAt !== null));
+  check(
+    'nessun provider dichiarato operativo senza chiamata reale',
+    snap.engine.providers.providers.every((p) => p.status !== 'operativo' || p.lastSuccessAt !== null)
+  );
   check('statistiche esposte', typeof snap.engine.stats.requests === 'number');
 
   console.log('');

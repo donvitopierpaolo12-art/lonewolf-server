@@ -25,11 +25,15 @@ const ENV = {
 let pass = 0;
 let fail = 0;
 function check(name, ok, extra = '') {
-  if (ok) { pass += 1; console.log(`  PASS  ${name}${extra ? ' (' + extra + ')' : ''}`); }
-  else { fail += 1; console.log(`  FAIL  ${name}${extra ? ' (' + extra + ')' : ''}`); }
+  if (ok) {
+    pass += 1;
+    console.log(`  PASS  ${name}${extra ? ' (' + extra + ')' : ''}`);
+  } else {
+    fail += 1;
+    console.log(`  FAIL  ${name}${extra ? ' (' + extra + ')' : ''}`);
+  }
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ADMIN_HEADERS = { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' };
 
 async function adminUnblock() {
@@ -44,11 +48,18 @@ async function adminUnblock() {
 function waitForServer(timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const poll = async () => {
-      try {
-        const res = await fetch(`${BASE}/api/status`);
-        if (res) return resolve(true);
-      } catch (err) {}
+    const poll = () => {
+      fetch(`${BASE}/api/status`)
+        .then((res) => {
+          if (res) return resolve(true);
+          schedule();
+        })
+        .catch(() => {
+          // Il server non risponde ancora: si riprova al prossimo tick.
+          schedule();
+        });
+    };
+    const schedule = () => {
       if (Date.now() - started > timeoutMs) return reject(new Error('server non raggiungibile'));
       setTimeout(poll, 200);
     };
@@ -57,27 +68,38 @@ function waitForServer(timeoutMs = 15000) {
 }
 
 function startServer() {
-  return new Promise(async (resolve) => {
+  return new Promise((resolve) => {
     const child = spawn(process.execPath, ['server.js'], {
       cwd: ROOT,
       env: ENV,
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let output = '';
-    child.stdout.on('data', (d) => { output += d.toString(); });
-    child.stderr.on('data', (d) => { output += d.toString(); });
-    await waitForServer();
-    currentChild = child;
-    resolve({ child, getOutput: () => output });
+    child.stdout.on('data', (d) => {
+      output += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      output += d.toString();
+    });
+    waitForServer().then(() => {
+      currentChild = child;
+      resolve({ child, getOutput: () => output });
+    });
   });
 }
 
 function stopServer(child, signal = 'SIGTERM') {
   return new Promise((resolve) => {
     let output = '';
-    child.stdout.on('data', (d) => { output += d.toString(); });
-    child.stderr.on('data', (d) => { output += d.toString(); });
-    const timeout = setTimeout(() => { child.kill('SIGKILL'); }, 15000);
+    child.stdout.on('data', (d) => {
+      output += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      output += d.toString();
+    });
+    const timeout = setTimeout(() => {
+      child.kill('SIGKILL');
+    }, 15000);
     child.on('exit', (code) => {
       clearTimeout(timeout);
       resolve({ code, output });
@@ -122,7 +144,11 @@ async function main() {
   const a1 = await (await fetch(`${BASE}/api/agents`)).json();
   check('registro GUARD attivo in boot1', a1.guard.registrySize >= 1 && a1.registryAnchored === true);
   const e1 = await readFirstEvent();
-  check('snapshot SSE contiene bootId', Boolean(e1 && e1.boot), `boot=${e1 && e1.boot ? e1.boot.slice(0, 8) : 'assente'}`);
+  check(
+    'snapshot SSE contiene bootId',
+    Boolean(e1 && e1.boot),
+    `boot=${e1 && e1.boot ? e1.boot.slice(0, 8) : 'assente'}`
+  );
   await burst(10);
   const blockedProbe1 = await fetch(`${BASE}/api/security`);
   check('blocco ri-attivo prima dell arresto (429)', blockedProbe1.status === 429);
@@ -137,27 +163,53 @@ async function main() {
   const blockedRes = await fetch(`${BASE}/api/status`);
   check('sorgente ancora bloccata dopo il riavvio (429)', blockedRes.status === 429);
   const blockedBody = await blockedRes.json();
-  check('retryAfterMs ripristinato coerente', blockedBody.retryAfterMs > 0 && blockedBody.retryAfterMs <= 600000, `retryAfterMs=${blockedBody.retryAfterMs}`);
+  check(
+    'retryAfterMs ripristinato coerente',
+    blockedBody.retryAfterMs > 0 && blockedBody.retryAfterMs <= 600000,
+    `retryAfterMs=${blockedBody.retryAfterMs}`
+  );
   check('admin-unblock in boot2', (await adminUnblock()) === 200);
   const sec2 = await (await fetch(`${BASE}/api/security`)).json();
-  check('contatori cumulativi ripristinati', sec2.counters.blocksIssued > sec1.counters.blocksIssued, `boot1=${sec1.counters.blocksIssued} -> boot2=${sec2.counters.blocksIssued}`);
+  check(
+    'contatori cumulativi ripristinati',
+    sec2.counters.blocksIssued > sec1.counters.blocksIssued,
+    `boot1=${sec1.counters.blocksIssued} -> boot2=${sec2.counters.blocksIssued}`
+  );
   const m2 = await (await fetch(`${BASE}/api/metrics`)).json();
-  check('contatore richieste ripristinato', m2.requests.total >= m1.requests.total, `boot1=${m1.requests.total} -> boot2=${m2.requests.total}`);
+  check(
+    'contatore richieste ripristinato',
+    m2.requests.total >= m1.requests.total,
+    `boot1=${m1.requests.total} -> boot2=${m2.requests.total}`
+  );
   const a2 = await (await fetch(`${BASE}/api/agents`)).json();
-  check('catena GUARD proseguita oltre il riavvio', a2.guard.registrySize > a1.guard.registrySize, `${a1.guard.registrySize} -> ${a2.guard.registrySize}`);
+  check(
+    'catena GUARD proseguita oltre il riavvio',
+    a2.guard.registrySize > a1.guard.registrySize,
+    `${a1.guard.registrySize} -> ${a2.guard.registrySize}`
+  );
   check('ancora esterna valida dopo il riavvio', a2.registryAnchored === true);
   check('integrità GUARD verificata', a2.guard.integrity === 'verificata');
   const e2 = await readFirstEvent();
   check('bootId diverso tra i due avvii', Boolean(e2 && e2.boot && e1 && e1.boot && e2.boot !== e1.boot));
-  check('nessun IP non mascherato nelle API', !JSON.stringify(sec2).includes('127.0.0.1') && !JSON.stringify(a2).includes('127.0.0.1'));
+  check(
+    'nessun IP non mascherato nelle API',
+    !JSON.stringify(sec2).includes('127.0.0.1') && !JSON.stringify(a2).includes('127.0.0.1')
+  );
 
   console.log('--- 4. CHIUSURA E NUOVO AVVIO (SIGINT) ---');
   const stop2 = await stopServer(boot2.child, 'SIGINT');
   check('exit code 0 su SIGINT', stop2.code === 0, `code=${stop2.code}`);
-  check('file di stato leggibile dopo SIGINT', typeof fs.readFileSync(path.join(DATA_DIR, 'state.json'), 'utf8') === 'string');
+  check(
+    'file di stato leggibile dopo SIGINT',
+    typeof fs.readFileSync(path.join(DATA_DIR, 'state.json'), 'utf8') === 'string'
+  );
   const boot3 = await startServer();
   const a3 = await (await fetch(`${BASE}/api/agents`)).json();
-  check('catena GUARD valida al terzo avvio', a3.registryAnchored === true && a3.guard.registrySize > a2.guard.registrySize, `-> ${a3.guard.registrySize}`);
+  check(
+    'catena GUARD valida al terzo avvio',
+    a3.registryAnchored === true && a3.guard.registrySize > a2.guard.registrySize,
+    `-> ${a3.guard.registrySize}`
+  );
   const stop3 = await stopServer(boot3.child);
   check('riavvii multipli senza degrado', stop3.code === 0);
 

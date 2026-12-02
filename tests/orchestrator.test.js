@@ -19,18 +19,36 @@ async function main() {
   console.log('--- AVVIO ORCHESTRATORE ---');
   orchestrator.start();
   check('orchestratore online', orchestrator.snapshot().online === true);
-  check('specialisti online', orchestrator.snapshot().specialists.every((s) => s.status === 'ONLINE'));
+  check(
+    'specialisti online',
+    orchestrator.snapshot().specialists.every((s) => s.status === 'ONLINE')
+  );
 
   console.log('--- TASK MULTI-AGENTE REALE ---');
   const result = await orchestrator.run(
     'Pianifica migrazione sicurezza: analizzare i log di accesso, poi rivedere il codice di autenticazione per bug, infine verificare affidabilità delle fonti sulla nuova normativa'
   );
   check('task completato', result.ok === true, `steps=${result.completed} fail=${result.failed}`);
-  check('planner ha risposto', result.steps.some((s) => s.agent === 'planner' && s.ok));
-  check('analyst ha risposto', result.steps.some((s) => s.agent === 'analyst' && s.ok));
-  check('developer coinvolto da keyword codice', result.steps.some((s) => s.agent === 'developer'));
-  check('researcher coinvolto da keyword fonti', result.steps.some((s) => s.agent === 'researcher'));
-  check('risultati verificati', result.steps.filter((s) => s.ok).every((s) => s.result !== undefined && s.result !== null));
+  check(
+    'planner ha risposto',
+    result.steps.some((s) => s.agent === 'planner' && s.ok)
+  );
+  check(
+    'analyst ha risposto',
+    result.steps.some((s) => s.agent === 'analyst' && s.ok)
+  );
+  check(
+    'developer coinvolto da keyword codice',
+    result.steps.some((s) => s.agent === 'developer')
+  );
+  check(
+    'researcher coinvolto da keyword fonti',
+    result.steps.some((s) => s.agent === 'researcher')
+  );
+  check(
+    'risultati verificati',
+    result.steps.filter((s) => s.ok).every((s) => s.result !== undefined && s.result !== null)
+  );
 
   console.log('--- VERIFICA RISULTATI ---');
   const empty = orchestrator.verifyResult('analyst', { ok: true, result: null }, 100);

@@ -31,11 +31,13 @@ function cpuSamples() {
   cpus.forEach((cpu, i) => {
     const prev = lastCpuSnapshot[i] ? lastCpuSnapshot[i].times : cpu.times;
     idle += cpu.times.idle - prev.idle;
-    total += (cpu.times.user - prev.user)
-      + (cpu.times.nice - prev.nice)
-      + (cpu.times.sys - prev.sys)
-      + (cpu.times.irq - prev.irq)
-      + (cpu.times.idle - prev.idle);
+    total +=
+      cpu.times.user -
+      prev.user +
+      (cpu.times.nice - prev.nice) +
+      (cpu.times.sys - prev.sys) +
+      (cpu.times.irq - prev.irq) +
+      (cpu.times.idle - prev.idle);
   });
   lastCpuSnapshot = cpus;
 
@@ -169,6 +171,8 @@ function restore(data) {
 }
 
 persist.registerCollector('metrics', collect);
-persist.registerValidator('metrics', (data) => Boolean(data && (Number.isFinite(Number(data.totalRequests)) || Array.isArray(data.routes))));
+persist.registerValidator('metrics', (data) =>
+  Boolean(data && (Number.isFinite(Number(data.totalRequests)) || Array.isArray(data.routes)))
+);
 
 module.exports = { start, stop, sample, current: current_, trackRequest, collect, restore };

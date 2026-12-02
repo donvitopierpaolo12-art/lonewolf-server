@@ -19,9 +19,16 @@ const { requireRole, identityFromRequest } = require('../src/auth/auth');
 async function main() {
   console.log('--- DOUBLE DECODING ---');
   const single = decodeCandidates('/api/status?file=%2e%2e%2fetc');
-  check('singolo encoding decodificato', single.some((c) => c.includes('../etc')));
+  check(
+    'singolo encoding decodificato',
+    single.some((c) => c.includes('../etc'))
+  );
   const double = decodeCandidates('/api/status?file=%252e%252e%252fetc');
-  check('doppio encoding decodificato (anti %252e)', double.some((c) => c.includes('../etc')), `candidati=${double.length}`);
+  check(
+    'doppio encoding decodificato (anti %252e)',
+    double.some((c) => c.includes('../etc')),
+    `candidati=${double.length}`
+  );
   const triple = decodeCandidates('/api/status?q=%25252e');
   check('triplo encoding decodificato', triple.length >= 3);
   const malformed = decodeCandidates('/api/status?q=%zz');
@@ -58,7 +65,17 @@ async function main() {
   check('richiesta anonima senza ruolo', noAuth.role === null);
   const middleware = requireRole('admin');
   let blocked = false;
-  middleware({ get: () => '', method: 'POST', path: '/test' }, { status: () => ({ json: () => { blocked = true; } }) }, () => {});
+  middleware(
+    { get: () => '', method: 'POST', path: '/test' },
+    {
+      status: () => ({
+        json: () => {
+          blocked = true;
+        }
+      })
+    },
+    () => {}
+  );
   check('middleware blocca anonimi', blocked === true);
 
   console.log('');

@@ -58,10 +58,18 @@ function onEvent(event) {
       }
     }
     if (event.type === 'bus_error') {
-      raise(`bus_error:${String(event.data.source || 'sconosciuto')}`, 'errore', `Errore interno bus: ${event.data.message}`);
+      raise(
+        `bus_error:${String(event.data.source || 'sconosciuto')}`,
+        'errore',
+        `Errore interno bus: ${event.data.message}`
+      );
     }
     if (event.type === 'ai' && event.data.scope === 'provider_error') {
-      raise(`provider:${event.data.provider}`, 'errore', `Provider AI "${event.data.provider}" in errore: ${event.data.error}`);
+      raise(
+        `provider:${event.data.provider}`,
+        'errore',
+        `Provider AI "${event.data.provider}" in errore: ${event.data.error}`
+      );
     }
     if (event.type === 'ai' && event.data.scope === 'provider_call' && event.data.ok) {
       resolve(`provider:${event.data.provider}`);

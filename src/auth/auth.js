@@ -1,6 +1,7 @@
 const config = require('../config');
 const security = require('../security/security');
 const crypto = require('crypto');
+const { isValidIp } = require('../utils/netip');
 
 // RUOLI: viewer < operator < admin. Le chiavi API vengono lette da env al require,
 // conservate solo come hash SHA-256 in memoria e mai loggate né restituite.
@@ -102,4 +103,5 @@ function snapshot() {
 
 loadKeys();
 
+// Re-export di isValidIp (implementazione in src/utils/netip.js) per compatibilità con l'API pubblica.
 module.exports = { requireRole, identityFromRequest, snapshot, isValidIp, ROLE_LEVELS };

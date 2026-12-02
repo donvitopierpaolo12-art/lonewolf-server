@@ -16,7 +16,9 @@ function line(name, type, help, samples) {
   const out = [`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`];
   for (const sample of samples) {
     const labels = sample.labels
-      ? `{${Object.entries(sample.labels).map(([k, v]) => `${k}="${escapeLabel(v)}"`).join(',')}}`
+      ? `{${Object.entries(sample.labels)
+          .map(([k, v]) => `${k}="${escapeLabel(v)}"`)
+          .join(',')}}`
       : '';
     out.push(`${name}${labels} ${sample.value}`);
   }
@@ -29,47 +31,87 @@ function render() {
   const sections = [];
 
   sections.push(line('lonewolf_uptime_seconds', 'gauge', 'Server uptime in seconds', [{ value: m.uptime.seconds }]));
-  sections.push(line('lonewolf_requests_total', 'counter', 'Total HTTP requests received', [{ value: m.requests.total }]));
   sections.push(
-    line('lonewolf_http_responses_total', 'counter', 'HTTP responses by status code',
-      Object.entries(m.requests.byStatus).map(([code, count]) => ({ labels: { code }, value: count })))
+    line('lonewolf_requests_total', 'counter', 'Total HTTP requests received', [{ value: m.requests.total }])
   );
-  sections.push(line('lonewolf_system_cpu_percent', 'gauge', 'System CPU usage percent', [{ value: m.system.cpuPercent }]));
-  sections.push(line('lonewolf_system_ram_percent', 'gauge', 'System RAM usage percent', [{ value: m.system.ramPercent }]));
-  sections.push(line('lonewolf_node_heap_percent', 'gauge', 'Node heap usage percent', [{ value: m.process.heapPercent }]));
+  sections.push(
+    line(
+      'lonewolf_http_responses_total',
+      'counter',
+      'HTTP responses by status code',
+      Object.entries(m.requests.byStatus).map(([code, count]) => ({ labels: { code }, value: count }))
+    )
+  );
+  sections.push(
+    line('lonewolf_system_cpu_percent', 'gauge', 'System CPU usage percent', [{ value: m.system.cpuPercent }])
+  );
+  sections.push(
+    line('lonewolf_system_ram_percent', 'gauge', 'System RAM usage percent', [{ value: m.system.ramPercent }])
+  );
+  sections.push(
+    line('lonewolf_node_heap_percent', 'gauge', 'Node heap usage percent', [{ value: m.process.heapPercent }])
+  );
   sections.push(line('lonewolf_sse_clients', 'gauge', 'Connected SSE clients', [{ value: sseClients.count() }]));
 
-  sections.push(line('lonewolf_security_blocks_issued_total', 'counter', 'IP blocks issued', [{ value: sec.counters.blocksIssued }]));
-  sections.push(line('lonewolf_security_blocked_requests_total', 'counter', 'Requests blocked', [{ value: sec.counters.blockedRequests }]));
-  sections.push(line('lonewolf_security_suspicious_total', 'counter', 'Suspicious attempts', [{ value: sec.counters.suspiciousAttempts }]));
-  sections.push(line('lonewolf_security_active_blocks', 'gauge', 'Currently blocked sources', [{ value: sec.counters.activeBlocks }]));
+  sections.push(
+    line('lonewolf_security_blocks_issued_total', 'counter', 'IP blocks issued', [{ value: sec.counters.blocksIssued }])
+  );
+  sections.push(
+    line('lonewolf_security_blocked_requests_total', 'counter', 'Requests blocked', [
+      { value: sec.counters.blockedRequests }
+    ])
+  );
+  sections.push(
+    line('lonewolf_security_suspicious_total', 'counter', 'Suspicious attempts', [
+      { value: sec.counters.suspiciousAttempts }
+    ])
+  );
+  sections.push(
+    line('lonewolf_security_active_blocks', 'gauge', 'Currently blocked sources', [
+      { value: sec.counters.activeBlocks }
+    ])
+  );
 
   const agentsSnap = agents.snapshot();
   if (agentsSnap.core) {
-    sections.push(line('lonewolf_agent_core_errors_total', 'counter', 'CORE agent errors', [{ value: agentsSnap.core.errors || 0 }]));
+    sections.push(
+      line('lonewolf_agent_core_errors_total', 'counter', 'CORE agent errors', [{ value: agentsSnap.core.errors || 0 }])
+    );
   }
   if (agentsSnap.guard) {
-    sections.push(line('lonewolf_agent_guard_events_total', 'counter', 'Guard analyzed events', [{ value: agentsSnap.guard.eventsAnalyzed || 0 }]));
+    sections.push(
+      line('lonewolf_agent_guard_events_total', 'counter', 'Guard analyzed events', [
+        { value: agentsSnap.guard.eventsAnalyzed || 0 }
+      ])
+    );
   }
 
   const aiSnap = ai.snapshot().engine.providers;
   for (const provider of aiSnap.providers || []) {
     sections.push(
-      line('lonewolf_ai_provider_calls_total', 'counter', 'AI provider calls',
-        [{ labels: { provider: provider.name, status: provider.status }, value: provider.calls }])
+      line('lonewolf_ai_provider_calls_total', 'counter', 'AI provider calls', [
+        { labels: { provider: provider.name, status: provider.status }, value: provider.calls }
+      ])
     );
     sections.push(
-      line('lonewolf_ai_provider_tokens_total', 'counter', 'AI provider tokens',
-        [
-          { labels: { provider: provider.name, kind: 'input' }, value: provider.tokensIn },
-          { labels: { provider: provider.name, kind: 'output' }, value: provider.tokensOut }
-        ])
+      line('lonewolf_ai_provider_tokens_total', 'counter', 'AI provider tokens', [
+        { labels: { provider: provider.name, kind: 'input' }, value: provider.tokensIn },
+        { labels: { provider: provider.name, kind: 'output' }, value: provider.tokensOut }
+      ])
     );
   }
   sections.push(line('lonewolf_ai_cost_usd', 'gauge', 'Cumulative AI cost in USD', [{ value: aiSnap.totals.costUsd }]));
 
-  sections.push(line('lonewolf_orchestrator_tasks_total', 'counter', 'Orchestrator tasks', [{ value: orchestrator.snapshot().stats.tasksTotal }]));
-  sections.push(line('lonewolf_tools_executed_total', 'counter', 'Tool executions', [{ value: tools.runner.snapshot().runner.executed }]));
+  sections.push(
+    line('lonewolf_orchestrator_tasks_total', 'counter', 'Orchestrator tasks', [
+      { value: orchestrator.snapshot().stats.tasksTotal }
+    ])
+  );
+  sections.push(
+    line('lonewolf_tools_executed_total', 'counter', 'Tool executions', [
+      { value: tools.runner.snapshot().runner.executed }
+    ])
+  );
 
   return `${sections.join('\n\n')}\n`;
 }

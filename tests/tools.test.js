@@ -32,7 +32,10 @@ async function main() {
     handler: (args) => ({ echoed: args.text })
   });
   check('tool registrato correttamente', reg.ok === true);
-  check('tool elencato con versione', registry.list().some((t) => t.name === 'test.echo' && t.version === '1.2.0'));
+  check(
+    'tool elencato con versione',
+    registry.list().some((t) => t.name === 'test.echo' && t.version === '1.2.0')
+  );
 
   console.log('--- VALIDAZIONE ARGOMENTI ---');
   const missing = await runner.execute('test.echo', {}, { role: 'viewer', id: 't1' });
@@ -96,7 +99,10 @@ async function main() {
     }
   });
   const boom = await runner.execute('test.boom', {}, { role: 'viewer', id: 't9' });
-  check('eccezione catturata -> failed', boom.ok === false && boom.outcome === 'failed' && boom.error === 'errore controllato');
+  check(
+    'eccezione catturata -> failed',
+    boom.ok === false && boom.outcome === 'failed' && boom.error === 'errore controllato'
+  );
 
   const unknown = await runner.execute('test.inesistente', {}, { role: 'viewer', id: 't10' });
   check('tool inesistente -> not_found', unknown.ok === false && unknown.outcome === 'not_found');
@@ -123,7 +129,10 @@ async function main() {
   console.log('--- AUDIT ---');
   const audit = registry.auditTail(30);
   check('audit popolato', audit.length > 0);
-  check('audit registra esecuzioni e negazioni', audit.some((a) => a.outcome === 'executed') && audit.some((a) => a.outcome === 'denied_permissions'));
+  check(
+    'audit registra esecuzioni e negazioni',
+    audit.some((a) => a.outcome === 'executed') && audit.some((a) => a.outcome === 'denied_permissions')
+  );
 
   console.log('');
   console.log(`RISULTATO: ${passed} PASS, ${failed} FAIL`);
