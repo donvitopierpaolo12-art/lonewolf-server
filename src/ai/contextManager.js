@@ -8,7 +8,16 @@ const config = require('../config');
 // al momento dell'uso.
 const sessions = new Map(); // sessionId -> [{role, content, ts}] (ordine = LRU)
 const MAX = config.ai.maxContextMessages;
-const MAX_SESSIONS = Number(config.ai.maxSessions) || 200;
+
+// Limite letto DINAMICAMENTE a ogni uso (non una const a load-time): la
+// configurazione è validata in config.js (intero in [1, 10000]), ma qui il
+// valore è comunque costretto a un minimo di 1 così che evictLRU termini
+// SEMPRE: a ogni iterazione viene rimossa una chiave e la condizione
+// "size > limite" con limite >= 1 non può mai generare un ciclo infinito.
+function maxSessionsLimit() {
+  const value = Number(config.ai.maxSessions);
+  return Number.isSafeInteger(value) && value >= 1 ? value : 200;
+}
 
 function isValidSessionId(sessionId) {
   return typeof sessionId === 'string' && sessionId.length > 0 && sessionId.length <= 200;
@@ -25,7 +34,8 @@ function touch(sessionId) {
 
 function evictLRU() {
   // Elimina la sessione meno recentemente utilizzata finché rientriamo nel limite.
-  while (sessions.size > MAX_SESSIONS) {
+  const limit = maxSessionsLimit();
+  while (sessions.size > limit) {
     const oldest = sessions.keys().next().value;
     sessions.delete(oldest);
   }
@@ -58,7 +68,7 @@ function snapshot() {
   return {
     sessions: [...sessions.entries()].map(([id, list]) => ({ id, messages: list.length })),
     maxMessages: MAX,
-    maxSessions: MAX_SESSIONS,
+    maxSessions: maxSessionsLimit(),
     activeSessions: sessions.size
   };
 }

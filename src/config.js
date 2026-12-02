@@ -1,5 +1,56 @@
 const path = require('path');
 
+// VALIDAZIONE RIGOROSA DI AI_MAX_SESSIONS (Fase 14, problema 2).
+// Regole: default 200; minimo 1; massimo 10000; sono accettate esclusivamente
+// stringhe di cifre intere (niente segni, decimali, notazione esponenziale,
+// spazi). Se la variabile non è impostata si usa il default; se è impostata ma
+// non valida l'avvio viene INTERROTTO con un errore chiaro (fail-fast), senza
+// fallback silenziosi a valori potenzialmente pericolosi.
+const AI_MAX_SESSIONS_DEFAULT = 200;
+const AI_MAX_SESSIONS_MIN = 1;
+const AI_MAX_SESSIONS_MAX = 10000;
+
+function parseMaxSessions(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: AI_MAX_SESSIONS_DEFAULT };
+  }
+  if (typeof raw !== 'string' || !/^[0-9]+$/.test(raw)) {
+    return { ok: false, value: null, reason: `AI_MAX_SESSIONS non valido: "${raw}" non è un numero intero positivo` };
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    return {
+      ok: false,
+      value: null,
+      reason: `AI_MAX_SESSIONS non valido: "${raw}" è fuori dall'intervallo rappresentabile`
+    };
+  }
+  if (value < AI_MAX_SESSIONS_MIN) {
+    return {
+      ok: false,
+      value: null,
+      reason: `AI_MAX_SESSIONS non valido: ${value} è inferiore al minimo consentito (${AI_MAX_SESSIONS_MIN})`
+    };
+  }
+  if (value > AI_MAX_SESSIONS_MAX) {
+    return {
+      ok: false,
+      value: null,
+      reason: `AI_MAX_SESSIONS non valido: ${value} supera il massimo consentito (${AI_MAX_SESSIONS_MAX})`
+    };
+  }
+  return { ok: true, value };
+}
+
+// Il valore non valido blocca il caricamento della configurazione (e quindi
+// l'avvio del server) PRIMA di qualsiasi uso del limite.
+const parsedMaxSessions = parseMaxSessions(process.env.AI_MAX_SESSIONS);
+if (!parsedMaxSessions.ok) {
+  throw new Error(
+    `${parsedMaxSessions.reason} — valori ammessi: interi da ${AI_MAX_SESSIONS_MIN} a ${AI_MAX_SESSIONS_MAX}; se non impostata: ${AI_MAX_SESSIONS_DEFAULT}`
+  );
+}
+
 function envJson(name) {
   const raw = process.env[name];
   if (!raw) return null;
@@ -42,7 +93,8 @@ const config = {
     maxRetries: Number(process.env.AI_MAX_RETRIES) || 2,
     maxContextMessages: Number(process.env.AI_MAX_CONTEXT) || 10,
     // Numero massimo di sessioni di contesto conversazionale (eviction LRU).
-    maxSessions: Number(process.env.AI_MAX_SESSIONS) || 200,
+    // Valore già validato da parseMaxSessions: intero in [1, 10000], default 200.
+    maxSessions: parsedMaxSessions.value,
     memoryLimit: Number(process.env.AI_MEMORY_LIMIT) || 50,
     maxOutputBytes: Number(process.env.AI_MAX_OUTPUT_BYTES) || 262144
   },
@@ -82,3 +134,10 @@ const config = {
 };
 
 module.exports = config;
+// Funzione pura di validazione esposta per i test (non enumerata: non fa parte
+// della configurazione serializzabile).
+Object.defineProperty(module.exports, 'parseMaxSessions', { value: parseMaxSessions, enumerable: false });
+Object.defineProperty(module.exports, 'AI_MAX_SESSIONS_LIMITS', {
+  value: Object.freeze({ default: AI_MAX_SESSIONS_DEFAULT, min: AI_MAX_SESSIONS_MIN, max: AI_MAX_SESSIONS_MAX }),
+  enumerable: false
+});

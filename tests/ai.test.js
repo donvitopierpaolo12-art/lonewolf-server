@@ -83,6 +83,92 @@ async function main() {
   context.push('load-500', 'user', 'post-carico');
   check('post-carico: la sessione attiva sopravvive', context.get('load-500').length === 1);
 
+  console.log('--- VALIDAZIONE AI_MAX_SESSIONS (FASE 14) ---');
+  const configModule = require('../src/config');
+  const { parseMaxSessions, AI_MAX_SESSIONS_LIMITS } = configModule;
+  check(
+    'limiti dichiarati: default 200, min 1, max 10000',
+    AI_MAX_SESSIONS_LIMITS.default === 200 && AI_MAX_SESSIONS_LIMITS.min === 1 && AI_MAX_SESSIONS_LIMITS.max === 10000
+  );
+  check(
+    'variabile assente -> 200',
+    parseMaxSessions(undefined).ok === true && parseMaxSessions(undefined).value === 200
+  );
+  check('stringa vuota -> 200', parseMaxSessions('').ok === true && parseMaxSessions('').value === 200);
+  check('valore 1 accettato', parseMaxSessions('1').ok === true && parseMaxSessions('1').value === 1);
+  check('valore 200 accettato', parseMaxSessions('200').ok === true && parseMaxSessions('200').value === 200);
+  check('valore 10000 accettato', parseMaxSessions('10000').ok === true && parseMaxSessions('10000').value === 10000);
+  check('valore -1 rifiutato', parseMaxSessions('-1').ok === false);
+  check('valore 0 rifiutato', parseMaxSessions('0').ok === false);
+  check('valore 1.5 rifiutato', parseMaxSessions('1.5').ok === false);
+  check('valore non numerico rifiutato', parseMaxSessions('abc').ok === false);
+  check('notazione esponenziale rifiutata', parseMaxSessions('1e3').ok === false);
+  check('spazi rifiutati', parseMaxSessions(' 200').ok === false && parseMaxSessions('200 ').ok === false);
+  check('valore superiore a 10000 rifiutato', parseMaxSessions('10001').ok === false);
+  check(
+    'config caricata con valore validato (intero >= 1)',
+    Number.isSafeInteger(configModule.ai.maxSessions) && configModule.ai.maxSessions >= 1
+  );
+
+  // Un valore non valido deve INTERROMPERE il caricamento della configurazione
+  // (exit non zero con messaggio chiaro), non degradare silenziosamente.
+  const { execFileSync } = require('child_process');
+  try {
+    execFileSync(process.execPath, ['-e', "require('./src/config')"], {
+      cwd: require('path').join(__dirname, '..'),
+      env: { ...process.env, AI_MAX_SESSIONS: '0' },
+      stdio: 'pipe'
+    });
+    check('config non valida interrompe il caricamento', false);
+  } catch (err) {
+    check(
+      'config non valida interrompe il caricamento (exit non zero, messaggio chiaro)',
+      err.status !== 0 && /AI_MAX_SESSIONS/.test(String(err.stderr))
+    );
+  }
+  try {
+    execFileSync(
+      process.execPath,
+      ['-e', "const c = require('./src/config'); process.exit(c.ai.maxSessions === 7 ? 0 : 1)"],
+      {
+        cwd: require('path').join(__dirname, '..'),
+        env: { ...process.env, AI_MAX_SESSIONS: '7' },
+        stdio: 'pipe'
+      }
+    );
+    check('config valida (7) accettata all\u2019avvio', true);
+  } catch (err) {
+    check('config valida (7) accettata all\u2019avvio', false, String(err.status));
+  }
+
+  console.log('--- CONTEXT MANAGER: LRU CON LIMITE DINAMICO ---');
+  const originalLimit = configModule.ai.maxSessions;
+  configModule.ai.maxSessions = 1;
+  context.push('lim1-a', 'user', 'prima');
+  context.push('lim1-b', 'user', 'seconda');
+  check('LRU con limite 1: una sola sessione attiva', context.snapshot().activeSessions === 1);
+  check(
+    'LRU con limite 1: la meno recente eliminata',
+    context.get('lim1-a').length === 0 && context.get('lim1-b').length === 1
+  );
+  configModule.ai.maxSessions = 2;
+  context.push('lim2-c', 'user', 'terza');
+  check('limite dinamico 2 rispettato', context.snapshot().activeSessions === 2);
+  configModule.ai.maxSessions = originalLimit;
+
+  console.log('--- CONTEXT MANAGER: EVENT LOOP NON BLOCCATO ---');
+  // Il timer viene schedulato PRIMA del carico sincrono: se il carico bloccasse
+  // l'event loop per molto tempo, il drift del timer sarebbe elevato.
+  await new Promise((resolve) => {
+    const evStart = Date.now();
+    setTimeout(() => {
+      const drift = Date.now() - evStart - 50;
+      check('event loop non bloccato dal carico LRU', drift < 500, `drift=${drift}ms`);
+      resolve();
+    }, 50);
+    for (let i = 0; i < 500; i += 1) context.push(`el-${i}`, 'user', 'x'.repeat(100));
+  });
+
   console.log('--- MEMORY MANAGER ---');
   const stored = memory.remember({
     lesson: 'Le risposte su prezzi vanno sempre verificate su fonte ufficiale',
