@@ -28,6 +28,22 @@ function request(tool, args, identity) {
 }
 
 function confirm(id, identity) {
+  // Controllo DI SERVIZIO (non solo HTTP): solo un'identità con ruolo "admin"
+  // può approvare una conferma. Fail-closed: identità mancante, non-oggetto o
+  // priva di ruolo vengono rifiutate. Il controllo precede l'esistenza della
+  // richiesta, così a un non-admin non viene rivelato nemmeno se l'id esiste.
+  const role = identity && typeof identity === 'object' ? identity.role : null;
+  if (role !== 'admin') {
+    history.unshift({
+      ts: new Date().toISOString(),
+      type: 'confirm_denied',
+      id: String(id || ''),
+      by: identity && identity.id ? String(identity.id).slice(0, 50) : 'anonimo'
+    });
+    if (history.length > 50) history.pop();
+    persist.saveSoon();
+    return { ok: false, reason: 'approvazione consentita solo a un amministratore' };
+  }
   const entry = pending.get(String(id));
   if (!entry) return { ok: false, reason: 'richiesta di conferma inesistente' };
   if (entry.consumed) return { ok: false, reason: 'richiesta già consumata' };

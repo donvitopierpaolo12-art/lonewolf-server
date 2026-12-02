@@ -118,13 +118,43 @@ async function main() {
   });
   const request = confirmations.request('test.dangerous', { action: 'x' }, { id: 'admin-1' });
   check('richiesta conferma emessa con id', Boolean(request.confirmationId) && Boolean(request.expiresAt));
-  const verdict = confirmations.confirm(request.confirmationId, { id: 'admin-2' });
+  const verdict = confirmations.confirm(request.confirmationId, { id: 'admin-2', role: 'admin' });
   check('conferma admin valida', verdict.ok === true && verdict.tool === 'test.dangerous');
-  const doubleUse = confirmations.confirm(request.confirmationId, { id: 'admin-2' });
+  const doubleUse = confirmations.confirm(request.confirmationId, { id: 'admin-2', role: 'admin' });
   check('conferma non riutilizzabile', doubleUse.ok === false);
 
-  const missingConfirm = confirmations.confirm('id-inesistente', { id: 'admin-1' });
+  const missingConfirm = confirmations.confirm('id-inesistente', { id: 'admin-1', role: 'admin' });
   check('conferma inesistente rifiutata', missingConfirm.ok === false);
+
+  // Il controllo di ruolo è a LIVELLO DI SERVIZIO: un operator non può
+  // auto-approvare le proprie operazioni nemmeno chiamando il servizio diretto.
+  const operatorReq = confirmations.request('test.dangerous', { action: 'y' }, { id: 'op-1', role: 'operator' });
+  const operatorVerdict = confirmations.confirm(operatorReq.confirmationId, { id: 'op-1', role: 'operator' });
+  check('operator rifiutato (auto-approvazione bloccata)', operatorVerdict.ok === false);
+  const viewerVerdict = confirmations.confirm(operatorReq.confirmationId, { id: 'vw-1', role: 'viewer' });
+  check('viewer rifiutato', viewerVerdict.ok === false);
+  const noIdentityVerdict = confirmations.confirm(operatorReq.confirmationId);
+  check('identità mancante rifiutata (fail-closed)', noIdentityVerdict.ok === false);
+  const badIdentityVerdict = confirmations.confirm(operatorReq.confirmationId, { id: 'x' });
+  check('identità priva di ruolo rifiutata', badIdentityVerdict.ok === false);
+  check(
+    'rifiuti di approvazione tracciati in audit conferme',
+    confirmations.snapshot().history.some((h) => h.type === 'confirm_denied' && h.id === operatorReq.confirmationId)
+  );
+  // Dopo i rifiuti, l'amministratore può ancora approvare la stessa richiesta:
+  // la richiesta e l'approvazione restano concetti separati.
+  const adminAfterDenied = confirmations.confirm(operatorReq.confirmationId, { id: 'admin-2', role: 'admin' });
+  check('admin può approvare dopo rifiuti a non-admin', adminAfterDenied.ok === true);
+
+  // Conferma scaduta: TTL negativo -> la richiesta nasce già scaduta
+  // (TTL 0 non basterebbe: expiresAt coinciderebbe col millisecondo corrente).
+  const config = require('../src/config');
+  const originalTtl = config.tools.confirmationTtlMs;
+  config.tools.confirmationTtlMs = -1;
+  const expiredReq = confirmations.request('test.dangerous', { action: 'z' }, { id: 'admin-1', role: 'admin' });
+  config.tools.confirmationTtlMs = originalTtl;
+  const expiredVerdict = confirmations.confirm(expiredReq.confirmationId, { id: 'admin-2', role: 'admin' });
+  check('conferma scaduta rifiutata', expiredVerdict.ok === false && /scaduta/.test(expiredVerdict.reason));
 
   console.log('--- AUDIT ---');
   const audit = registry.auditTail(30);
