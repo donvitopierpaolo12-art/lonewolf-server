@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Installa dipendenze
+        run: npm install
+
+      - name: Lint (ESLint)
+        run: npx eslint .
+
+      - name: Formatting check (Prettier)
+        run: npx prettier --check src tests eslint.config.js
+
+      - name: Audit dipendenze (critiche bloccanti)
+        run: npm audit --audit-level=critical
+
+      - name: Test unitari
+        run: |
+          node tests/tools.test.js
+          node tests/ai.test.js
+          node tests/security.test.js
+          node tests/orchestrator.test.js
+
+      - name: Test integrazione (server dedicato)
+        env:
+          ADMIN_TOKEN: lw-admin-CI
+          PORT: '3000'
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" npm start &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://localhost:3000/api/status 30000
+          ADMIN_TOKEN=lw-admin-CI node tests/integration.test.js
+          ADMIN_TOKEN=lw-admin-CI node tests/agents.test.js
+          kill $SERVER_PID || true
+
+      - name: Test persistenza e recovery (server autonomi)
+        run: |
+          node tests/restart.test.js
+          node tests/errors.test.js
+
+      - name: Test carico SSE
+        run: node tests/load_sse.test.js
+
+      - name: Verifica avvio e arresto controllato
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-boot" ADMIN_TOKEN=lw-admin-CI PORT=3210 node server.js &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://localhost:3210/api/status 30000
+          kill -TERM $SERVER_PID
+          wait $SERVER_PID
+          echo "Avvio e arresto controllato OK"

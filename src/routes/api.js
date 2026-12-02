@@ -5,6 +5,7 @@ const agents = require('../agents');
 const metrics = require('../metrics/metrics');
 const security = require('../security/security');
 const sse = require('../sse/events');
+const { isValidIp } = require('../utils/netip');
 const { uptime } = require('../utils/runtime');
 
 const router = express.Router();
@@ -84,11 +85,11 @@ router.post('/security/unblock', (req, res) => {
   }
 
   const ip = typeof req.body.ip === 'string' ? req.body.ip.trim() : '';
-  const isValidIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && ip.length <= 45;
-  if (!isValidIp) {
+  // Validazione IPv4 e IPv6 (le sorgenti bloccate possono essere IPv6: lo sblocco deve seguirle)
+  if (!isValidIp(ip)) {
     return res.status(400).json({
       success: false,
-      error: 'Campo "ip" mancante o non valido'
+      error: 'Campo "ip" mancante o non valido (IPv4 o IPv6)'
     });
   }
 

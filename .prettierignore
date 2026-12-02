@@ -1,0 +1,6 @@
+package-lock.json
+*.md
+public/
+data/
+coverage/
+node_modules/

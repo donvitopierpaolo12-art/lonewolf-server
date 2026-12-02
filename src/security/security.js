@@ -14,6 +14,7 @@ const hits = new Map();
 const suspicious = new Map();
 const blocked = new Map();
 const lastLoggedAt = new Map();
+const mutations = new Map(); // identità -> { count, windowStart } per il limite di operazioni amministrative
 
 const ANOMALY_PATTERNS = [
   { name: 'path_traversal', regex: /(?:^|[?&=/])\.\.(?:\/|\\|%2f|%5c)/i },
@@ -21,6 +22,23 @@ const ANOMALY_PATTERNS = [
   { name: 'sql_injection', regex: /('|%27)\s*(or|union|select)\s|union\s+select|;\s*drop\s+table/i },
   { name: 'control_chars', regex: /[\x00-\x08\x0b\x0c\x0e-\x1f]/ }
 ];
+
+// Decodifica progressiva (max 3 passaggi) per intercettare double-encoding tipo %252e%252e
+function decodeCandidates(rawUrl) {
+  const candidates = [rawUrl];
+  for (let i = 0; i < 3; i += 1) {
+    const last = candidates[candidates.length - 1];
+    let decoded;
+    try {
+      decoded = decodeURIComponent(last);
+    } catch (err) {
+      return candidates;
+    }
+    if (decoded === last) return candidates;
+    candidates.push(decoded);
+  }
+  return candidates;
+}
 
 let cleanupTimer = null;
 
@@ -34,7 +52,7 @@ function maskIp(ip) {
   const normalized = normalizeIp(ip);
   const parts = normalized.split('.');
   if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
-    return `${parts[0]}.${parts[1]}.${parts[2]}.xxx`;
+    return `${parts[0]}.${parts[1]}.xxx`;
   }
   return normalized.length > 10 ? `${normalized.slice(0, 10)}…` : normalized;
 }
@@ -121,14 +139,9 @@ function guard(req, res, next) {
     }
   }
 
-  const target = `${req.method} ${req.originalUrl}`;
-  let decoded = target;
-  try {
-    decoded = `${req.method} ${decodeURIComponent(req.originalUrl)}`;
-  } catch (err) {
-    decoded = target;
-  }
-  const anomaly = ANOMALY_PATTERNS.find((p) => p.regex.test(target) || p.regex.test(decoded));
+  // Analisi anomalia su tutte le forme decodificate (anti double-encoding)
+  const candidates = decodeCandidates(req.originalUrl).map((candidate) => `${req.method} ${candidate}`);
+  const anomaly = ANOMALY_PATTERNS.find((p) => candidates.some((candidate) => p.regex.test(candidate)));
   if (anomaly) {
     counters.anomaliesDetected += 1;
     registerSuspicious(ip, `Pattern anomalo rilevato: ${anomaly.name}`);
@@ -160,6 +173,22 @@ function guard(req, res, next) {
   }
 
   next();
+}
+
+// Limite di operazioni amministrative per identità (chiave API o admin token)
+function mutationLimit(identityId, windowMs, max) {
+  if (!identityId) return { allowed: true };
+  const now = Date.now();
+  const entry = mutations.get(identityId);
+  if (!entry || now - entry.windowStart >= windowMs) {
+    mutations.set(identityId, { count: 1, windowStart: now });
+    return { allowed: true };
+  }
+  entry.count += 1;
+  if (entry.count > max) {
+    return { allowed: false, retryAfterMs: entry.windowStart + windowMs - now };
+  }
+  return { allowed: true };
 }
 
 function noteNotFound(req) {
@@ -194,13 +223,19 @@ function snapshot() {
       inputValidation: true,
       anomalyDetection: true,
       ipBlocking: true,
-      adminToken: Boolean(config.adminToken)
+      adminToken: Boolean(config.adminToken),
+      doubleEncodingProtection: true
+    },
+    configuration: {
+      corsConfigured: Boolean(config.security.corsOrigin),
+      trustProxy: Boolean(config.security.trustProxy)
     },
     limits: {
       windowSec: config.security.windowMs / 1000,
       maxRequests: config.security.maxRequests,
       blockDurationSec: config.security.blockDurationMs / 1000,
-      suspiciousThreshold: config.security.suspiciousThreshold
+      suspiciousThreshold: config.security.suspiciousThreshold,
+      mutationMax: config.auth.mutationMax
     },
     counters: countSnapshot(),
     blockedSources: Array.from(blocked.entries()).map(([ip, entry]) => ({
@@ -311,6 +346,9 @@ function startCleanup() {
     for (const [key, at] of lastLoggedAt) {
       if (now - at >= config.security.windowMs) lastLoggedAt.delete(key);
     }
+    for (const [id, entry] of mutations) {
+      if (now - entry.windowStart >= config.auth.mutationWindowMs) mutations.delete(id);
+    }
   }, 30000);
   if (cleanupTimer.unref) cleanupTimer.unref();
 }
@@ -318,4 +356,17 @@ function startCleanup() {
 persist.registerCollector('security', collect);
 persist.registerValidator('security', (data) => Boolean(data && (data.counters || data.blocked || Array.isArray(data.log))));
 
-module.exports = { guard, noteNotFound, noteInvalidPayload, snapshot, unblock, requestContainment, startCleanup, collect, restore, noteSystemEvent };
+module.exports = {
+  guard,
+  noteNotFound,
+  noteInvalidPayload,
+  snapshot,
+  unblock,
+  requestContainment,
+  startCleanup,
+  collect,
+  restore,
+  noteSystemEvent,
+  mutationLimit,
+  decodeCandidates
+};
