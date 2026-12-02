@@ -25,6 +25,12 @@
 ### AI Core
 `AI_PROVIDERS` (JSON array) · `AI_REQUEST_TIMEOUT_MS` (20000) · `AI_MAX_RETRIES` (2) · `AI_MAX_CONTEXT` (10) · `AI_MAX_SESSIONS` (200; intero in [1, 10000]; un valore non valido INTERROMPE l'avvio) · `AI_MEMORY_LIMIT` (50) · `AI_MEMORY_TTL_MS` (2592000000 = 30 giorni; 0 disabilita la scadenza delle lezioni) · `AI_MAX_OUTPUT_BYTES` (262144)
 
+#### Semantica di maxRetries (Fase 16.1)
+`maxRetries` (per provider in `AI_PROVIDERS`, oppure globale via `AI_MAX_RETRIES`) è il numero di TENTATIVI AGGIUNTIVI dopo il primo: `maxRetries=0` -> una sola chiamata; `1` -> due chiamate totali; `2` -> tre. Coerente con il ciclo di retry di `reasoningEngine`. Solo interi da 0 a 10: valori negativi, decimali, stringhe o superiori al limite INTERROMPONO l'avvio (fail-fast). Backoff esponenziale deterministico tra i tentativi (500ms, 1000ms, 2000ms... plafoniera 5s), interrompibile via `AbortSignal`; il ciclo si ferma alla prima risposta valida.
+
+#### Validazione delle risposte provider (Fase 16.1)
+Una risposta HTTP 200 NON è automaticamente un successo: deve rispettare il protocollo openai-compatible (`choices` array non vuoto, `message` oggetto, `content` stringa non vuota). Risposte con `choices: []`, senza `choices`, con `message` mancante, `content` vuoto o di tipo errato, con errore applicativo (`{error: ...}`) o con struttura non supportata producono un errore controllato (`PROVIDER_RESPONSE`), NON marcano il provider come `operativo` e NON contabilizzano token/costo/chiamate. `usage` è opzionale: i campi mancanti producono 0, mai valori inventati.
+
 ### ToolPlus
 `TOOL_TIMEOUT_MS` (5000) · `TOOL_MAX_OUTPUT_BYTES` (262144) · `TOOL_CONFIRM_TTL_MS` (300000)
 

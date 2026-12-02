@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.4.0 — Fase 16.1: affidabilità provider AI, validazione risposte e retry hardening (in corso, non ancora rilasciata)
+
+### Provider Manager — validazione rigorosa delle risposte
+- Una risposta HTTP 200 NON è più automaticamente un successo: `validateProviderBody()` verifica struttura JSON, presenza di `choices` (array non vuoto), `message` oggetto e `content` stringa NON vuota secondo il protocollo openai-compatible.
+- Risposte con `choices: []`, senza `choices`, `message` mancante, `content` vuoto/di tipo errato, errore applicativo (`{error: ...}`), `usage` di tipo errato o struttura non supportata -> errore controllato `PROVIDER_RESPONSE`, nessun falso stato `operativo`, nessuna contabilizzazione di chiamate/token/costo.
+- `usage` opzionale: campi mancanti -> 0, nessun valore inventato; il provider resta `non_verificato` finché non arriva una risposta realmente valida e utilizzabile.
+
+### Semantica di maxRetries (migrazione documentata)
+- `maxRetries` (per provider o globale `AI_MAX_RETRIES`) ora significa TENTATIVI AGGIUNTIVI dopo il primo: 0 -> 1 chiamata, 1 -> 2 chiamate, 2 -> 3 chiamate (prima: tentativi totali). Coerente con `reasoningEngine`; totale verificato sui contatori HTTP reali (tests/aiProvider.test.js).
+- Solo interi da 0 a 10: valori negativi, decimali o non numerici INTERROMPONO l'avvio (fail-fast, nessun fallback silenzioso).
+- Backoff esponenziale deterministico (500ms, 1000ms, ... plafoniera 5s), interrompibile via `AbortSignal` (annullamento durante il backoff senza retry residui); il ciclo si ferma alla prima risposta valida.
+
+### Test
+- `tests/aiProvider.test.js` ampliato a 40 check: 10 scenari di validazione risposta (200 non validi), numero esatto di richieste per ogni configurazione di retry, timeout ripetuti, HTTP 429, errore di rete, fallback con contabilità singola, annullamento in backoff, API key assente, fail-fast di `maxRetries`.
+
 ## 2.3.0 — Fase 15R: revisione e hardening dell'integrazione (in corso, non ancora rilasciata)
 
 ### Governance — autorizzazioni granulari reali
