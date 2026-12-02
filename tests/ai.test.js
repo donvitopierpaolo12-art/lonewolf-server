@@ -39,6 +39,50 @@ async function main() {
   context.clear('sess1');
   check('clear azzera la sessione', context.get('sess1').length === 0);
 
+  console.log('--- CONTEXT MANAGER: LIMITE MESSAGGI E CARATTERI ---');
+  for (let i = 1; i <= 15; i += 1) context.push('lim-msg', 'user', `messaggio ${i}`);
+  const limMsg = context.get('lim-msg');
+  check('limite messaggi per sessione rispettato', limMsg.length === 10, `len=${limMsg.length}`);
+  check('finestra scorrevole: i piuù vecchi eliminati', limMsg[0].content === 'messaggio 6');
+  context.push('lim-char', 'user', 'x'.repeat(5000));
+  const limChar = context.get('lim-char');
+  check('limite caratteri per messaggio rispettato', limChar[0].content.length === 4000);
+
+  console.log('--- CONTEXT MANAGER: EVICTION LRU (200 sessioni) ---');
+  for (let i = 0; i < 200; i += 1) {
+    const id = `lru-${String(i).padStart(3, '0')}`;
+    context.push(id, 'user', `contesto ${i}`);
+  }
+  check('200 sessioni accettate', context.snapshot().activeSessions >= 200);
+  // touch di lru-000: diventa la più recente; la meno recente resta lru-001
+  context.get('lru-000');
+  check('aggiornamento LRU su lettura', context.snapshot().activeSessions >= 200);
+  context.push('lru-200', 'user', 'nuova sessione oltre il limite');
+  check('superamento limite: cap a 200 sessioni', context.snapshot().activeSessions === 200);
+  check('sessione meno recente eliminata', context.get('lru-001').length === 0);
+  check('sessione toccata NON eliminata', context.get('lru-000').length === 1);
+  check('sessione nuova presente', context.get('lru-200').length === 1);
+
+  console.log('--- CONTEXT MANAGER: ID NON VALIDI E CARICO ---');
+  const beforeInvalid = context.snapshot().activeSessions;
+  context.push(null, 'user', 'x');
+  context.push('', 'user', 'x');
+  context.push(123, 'user', 'x');
+  context.push('x'.repeat(201), 'user', 'x');
+  check('id di sessione non validi ignorati', context.snapshot().activeSessions === beforeInvalid);
+  check('get con id non valido restituisce vuoto', context.get(null).length === 0 && context.get('').length === 0);
+  const loadStart = Date.now();
+  for (let i = 0; i < 500; i += 1) context.push(`load-${i}`, 'user', `carico ${i}`);
+  const loadMs = Date.now() - loadStart;
+  check(
+    'carico 500 sessioni: cap rispettato e tempo ragionevole',
+    context.snapshot().activeSessions === 200 && loadMs < 2000,
+    `${loadMs}ms`
+  );
+  context.get('load-499');
+  context.push('load-500', 'user', 'post-carico');
+  check('post-carico: la sessione attiva sopravvive', context.get('load-500').length === 1);
+
   console.log('--- MEMORY MANAGER ---');
   const stored = memory.remember({
     lesson: 'Le risposte su prezzi vanno sempre verificate su fonte ufficiale',

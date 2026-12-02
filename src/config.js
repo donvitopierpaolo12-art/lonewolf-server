@@ -41,6 +41,8 @@ const config = {
     requestTimeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS) || 20000,
     maxRetries: Number(process.env.AI_MAX_RETRIES) || 2,
     maxContextMessages: Number(process.env.AI_MAX_CONTEXT) || 10,
+    // Numero massimo di sessioni di contesto conversazionale (eviction LRU).
+    maxSessions: Number(process.env.AI_MAX_SESSIONS) || 200,
     memoryLimit: Number(process.env.AI_MEMORY_LIMIT) || 50,
     maxOutputBytes: Number(process.env.AI_MAX_OUTPUT_BYTES) || 262144
   },
