@@ -6,6 +6,7 @@
   <meta name="description" content="LONEWOLF SERVER - Centro di controllo tecnologico" />
   <title>LONEWOLF SERVER</title>
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/panels.css" />
 </head>
 <body>
   <div class="scanlines" aria-hidden="true"></div>
@@ -101,10 +102,13 @@
         <h2 class="card-title">ENDPOINT API</h2>
         <ul class="endpoints">
           <li><code>GET /api/status</code><span>Stato del server</span></li>
-          <li><code>GET /api/time</code><span>Data e ora correnti</span></li>
           <li><code>GET /api/metrics</code><span>Metriche reali</span></li>
           <li><code>GET /api/security</code><span>Sicurezza</span></li>
           <li><code>GET /api/events</code><span>Flusso SSE live</span></li>
+          <li><code>GET /api/monitoring</code><span>Monitoraggio Fase 11</span></li>
+          <li><code>GET /api/monitoring/prometheus</code><span>Export Prometheus</span></li>
+          <li><code>GET /api/ai/status</code><span>Stato AI Core</span></li>
+          <li><code>GET /api/orchestrator/status</code><span>Stato orchestratore</span></li>
         </ul>
         <button id="refresh-btn" class="btn" type="button">TEST MANUALE API</button>
       </article>
@@ -158,6 +162,111 @@
         <h4 class="card-title">COMUNICAZIONI CORE <-> GUARD</h4>
         <ul id="agent-comms" class="log"><li class="ok">Nessuna comunicazione</li></ul>
       </div>
+    </section>
+
+    <section class="card security-center section-gap">
+      <div class="sec-head">
+        <h2 class="card-title">LONEWOLF AI CORE · REASONING ENGINE</h2>
+        <span id="ai-mode-badge" class="badge badge-off">MODALITÀ DETERMINISTICA</span>
+      </div>
+      <div class="panels-grid">
+        <div class="panel-stat">
+          <p class="sec-value mono" id="ai-requests">0</p>
+          <p class="sec-label">Richieste al reasoning engine</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="ai-completed">0</p>
+          <p class="sec-label">Completate</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="ai-injections">0</p>
+          <p class="sec-label">Prompt injection bloccate</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="ai-memory-total">0</p>
+          <p class="sec-label">Lezioni in memoria controllata</p>
+        </div>
+      </div>
+      <p class="kv-line">Token e costi · <span id="ai-tokens" class="mono">--</span></p>
+      <h4 class="card-title">PROVIDER AI</h4>
+      <ul id="ai-providers" class="log"><li class="ok">Nessun provider configurato (modalità deterministica)</li></ul>
+    </section>
+
+    <section class="card security-center section-gap">
+      <div class="sec-head">
+        <h2 class="card-title">LONEWOLF ORCHESTRATOR · MULTI-AGENTE</h2>
+        <span id="orch-badge" class="badge badge-off">OFFLINE</span>
+      </div>
+      <div class="panels-grid">
+        <div class="panel-stat">
+          <p class="sec-value mono" id="orch-tasks">0</p>
+          <p class="sec-label">Task totali</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="orch-completed">0</p>
+          <p class="sec-label">Completati</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="orch-failed">0</p>
+          <p class="sec-label">Falliti</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="orch-conflicts">0</p>
+          <p class="sec-label">Conflitti rilevati</p>
+        </div>
+      </div>
+      <h4 class="card-title">AGENTI SPECIALISTI</h4>
+      <ul id="orch-specialists" class="log"><li class="ok">Nessun dato</li></ul>
+      <h4 class="card-title">CRONOLOGIA TASK</h4>
+      <ul id="orch-history" class="log"><li class="ok">Nessun task eseguito</li></ul>
+    </section>
+
+    <section class="card security-center section-gap">
+      <div class="sec-head">
+        <h2 class="card-title">LONEWOLF TOOLPLUS · REGISTRY & AUTONOMIA CONTROLLATA</h2>
+        <span id="tools-kill-badge" class="badge badge-on">KILL SWITCH DISATTIVO</span>
+      </div>
+      <div class="panels-grid">
+        <div class="panel-stat">
+          <p class="sec-value mono" id="tools-executed">0</p>
+          <p class="sec-label">Esecuzioni tool</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="tools-denied">0</p>
+          <p class="sec-label">Esecuzioni negate</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="tools-maintenance">normale</p>
+          <p class="sec-label">Modalità manutenzione</p>
+        </div>
+      </div>
+      <h4 class="card-title">REGISTRY</h4>
+      <ul id="tools-list" class="log"><li class="ok">Nessun tool registrato</li></ul>
+      <h4 class="card-title">AUDIT ESECUZIONI</h4>
+      <ul id="tools-audit" class="log"><li class="ok">Nessuna esecuzione</li></ul>
+    </section>
+
+    <section class="card security-center section-gap">
+      <div class="sec-head">
+        <h2 class="card-title">MONITORAGGIO & ALERT</h2>
+        <span class="badge badge-on">PROMETHEUS: /api/monitoring/prometheus</span>
+      </div>
+      <div class="panels-grid">
+        <div class="panel-stat">
+          <p class="sec-value mono" id="mon-alerts">0</p>
+          <p class="sec-label">Alert totali</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="mon-alerts-active">0</p>
+          <p class="sec-label">Alert attivi</p>
+        </div>
+        <div class="panel-stat">
+          <p class="sec-value mono" id="mon-uptime">--</p>
+          <p class="sec-label">Uptime</p>
+        </div>
+      </div>
+      <h4 class="card-title">CRONOLOGIA ALERT</h4>
+      <ul id="mon-alert-list" class="log"><li class="ok">Nessun alert</li></ul>
     </section>
 
     <section class="card security-center">
@@ -220,5 +329,6 @@
   </footer>
 
   <script src="js/dashboard.js"></script>
+  <script src="js/panels.js"></script>
 </body>
 </html>

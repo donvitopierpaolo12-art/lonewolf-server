@@ -5,14 +5,31 @@ const security = require('./src/security/security');
 const agents = require('./src/agents');
 const persist = require('./src/persist/stateStore');
 const sseClients = require('./src/sse/clients');
+const ai = require('./src/ai');
+const tools = require('./src/tools');
+const orchestrator = require('./src/agents/orchestrator');
+const monitoring = require('./src/monitoring/alerts');
 
 const persisted = persist.load();
 if (persisted.data) {
   security.restore(persisted.data.security);
   metrics.restore(persisted.data.metrics);
   agents.restore(persisted.data, persisted.verdict);
+  ai.restoreMemory(persisted.data.aiMemory);
+  tools.restore(persisted.data);
+  orchestrator.restore(persisted.data.orchestrator);
+  monitoring.restore(persisted.data.alerts);
 }
 persisted.findings.forEach((finding) => security.noteSystemEvent(finding.type, finding.detail));
+
+tools.start();
+agents.start();
+agents.startPublisher();
+orchestrator.start();
+monitoring.start();
+metrics.start();
+security.startCleanup();
+persist.start();
 
 const server = app.listen(config.port, config.host, () => {
   console.log('========================================');
@@ -21,14 +38,9 @@ const server = app.listen(config.port, config.host, () => {
   console.log(`  URL       : http://localhost:${config.port}`);
   console.log(`  Avviato   : ${new Date().toLocaleString('it-IT')}`);
   console.log(`  Stato salvato: ${persisted.data ? `ripristinato (${persisted.verdict})` : 'nessuno: avvio pulito'}`);
+  console.log(`  AI Core   : ${ai.snapshot().engine.mode}`);
   console.log('========================================');
 });
-
-metrics.start();
-security.startCleanup();
-agents.start();
-agents.startPublisher();
-persist.start();
 
 let shuttingDown = false;
 
@@ -40,6 +52,8 @@ function shutdown(signal, options = {}) {
   }
   shuttingDown = true;
   console.log(`\n[${signal}]${options.reason ? ` (${options.reason})` : ''} Chiusura del server in corso...`);
+  try { orchestrator.stop(); } catch (err) { console.error(`[ARRESTO] orchestratore: ${err.message}`); }
+  try { monitoring.stop(); } catch (err) { console.error(`[ARRESTO] alert engine: ${err.message}`); }
   try { agents.stop(); } catch (err) { console.error(`[ARRESTO] agenti: ${err.message}`); }
   try { agents.stopPublisher(); } catch (err) { console.error(`[ARRESTO] publisher: ${err.message}`); }
   try { metrics.stop(); } catch (err) { console.error(`[ARRESTO] metriche: ${err.message}`); }
