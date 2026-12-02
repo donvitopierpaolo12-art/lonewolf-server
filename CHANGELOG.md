@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.2.0 — Fase 15 (in corso, non ancora rilasciata)
+
+### 15.1 — Agent Governance
+- `src/agents/governance.js`: registro centralizzato dei sei agenti (identita univoca, ruoli gerarchici worker < sentinel < supervisor, permessi granulari, health via heartbeat, attivazione/disattivazione/revoca admin-only a livello di servizio, activity log cap 100, persistenza con restore che sovrascrive le registrazioni automatiche).
+- `assertAllowed()` applicato al protocollo di comunicazione e al consumo delle conferme ToolPlus: least privilege fail-closed, nessuna auto-elevazione possibile.
+
+### 15.2 — Intelligent Task Planner
+- `src/agents/taskPlanner.js`: piani con sotto-attivita, dipendenze, priorita, selezione agente per competenza; validazione con rilevamento cicli (algoritmo di Kahn); retry controllati (cap `ORCH_MAX_RETRIES`); recupero automatico dei task `running` interrotti da un riavvio; persistenza `taskPlans`.
+- Endpoint: `POST /api/orchestrator/plan` (operator), `GET /api/orchestrator/plans/:planId` (viewer).
+- L'orchestrator valida ora il piano dello specialista con `validatePlan` prima di eseguirlo: un piano ciclico o malformato fallisce il task con motivazione.
+
+### 15.3 — Multi-Agent Cross-Review
+- `src/agents/crossReview.js`: revisioni indipendenti per ogni passo orchestrato (reviewer diverso dall'executor, self-review bloccata), classificazioni `Verified/Partially verified/Unverified/Contradictory/Rejected`, evidenze obbligatorie per `Verified`, verdetto `unreviewed/agreed/conflict/arbitrated`, arbitraggio admin-only da soggetto esterno ai reviewer; persistenza `crossReview`.
+- Endpoint: `GET /api/agents/cross-review` (viewer, `?taskId=` per il dettaglio), `POST /api/agents/cross-review/arbitrate` (admin).
+
+### 15.4 — Memory & Context Management
+- Memory manager: deduplicazione delle lezioni (confronto normalizzato spazi/maiuscole), scan anti-segreti fail-closed (assignment credenziali, chiavi `sk-`/`AKIA`/`ghp_`, JWT, blocchi private key: la voce e rifiutata, mai memorizzata ne ripristinata), scadenza TTL delle voci (`AI_MEMORY_TTL_MS`, default 30 giorni, 0 disabilita).
+- Context manager (LRU, isolamento sessioni, limiti per messaggio) gia verificato in Fase 13/14: non modificato.
+
+### 15.5 — Agent Communication Protocol
+- Busta standard con `messageId` (dedupe su finestra di 500 messaggi), `correlationId`, timestamp, limite payload 8192 byte; mittente autenticato lato server via governance (identita non contraffatabile dal client); tracciamento esteso (bytes, motivazioni dei rifiuti); whitelist e semantica invariate.
+
+### 15.6 — Observability & Agent Monitoring
+- Metriche Prometheus: `lonewolf_agent_governance_registered/enabled/revoked`, `lonewolf_agent_governance_by_status`, `lonewolf_task_planner_plans/tasks_completed_total/tasks_failed_total/avg_duration_ms`, `lonewolf_cross_review_total` (per classificazione), `lonewolf_cross_review_open_conflicts`.
+- Snapshot `/api/agents` e `/api/monitoring` estesi con governance, planner e cross-review; nuova sezione dashboard "Governance degli agenti" (estensione della dashboard esistente, non una seconda dashboard).
+
+### 15.7 — Security & Human Control
+- Verifica senza modifiche: RBAC per endpoint, conferme umane ToolPlus con macchina a stati (Fase 14), kill switch, guard, audit log. I controlli di governance si aggiungono ai precedenti (difesa in profondita).
+
+### Test
+- Nuove suite: `tests/governance.test.js` (30 check), `tests/crossReview.test.js` (20 check), `tests/taskPlanner.test.js` (27 check), aggiunte alla CI.
+- `tests/ai.test.js`: 12 nuovi check per dedupe/anti-segreti/TTL della memoria (65 totali).
+- `tests/tools.test.js`: correzione audit Fase 14 — confronto parametri canonico (`canonicalJson`) ordine-indipendente + test manipolazione annidata e restore post-riavvio (52 totali).
+
 ## 2.1.0 — Fase 14 (in corso, non ancora rilasciata)
 
 ### ToolPlus — Confirmation Flow (macchina a stati)

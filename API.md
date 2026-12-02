@@ -32,12 +32,51 @@ Ruoli: `viewer` (lettura aree protette) < `operator` (esecuzione AI/tool/task) <
 | GET | `/api/ai/memory?limit=N` | viewer | Lezioni in memoria controllata |
 | POST | `/api/ai/memory/clear` | admin | Azzera la memoria |
 
-## Orchestratore (Fase 9)
+## Orchestratore (Fase 9, piani Fase 15)
 
 | Metodo | Endpoint | Ruolo | Descrizione |
 | ------ | -------- | ----- | ----------- |
 | GET | `/api/orchestrator/status` | pubblico | Statistiche, specialisti, cronologia, limiti |
 | POST | `/api/orchestrator/task` | operator | `{description}` -> steps eseguiti con esito verificato |
+| POST | `/api/orchestrator/plan` | operator | `{description}` -> piano di task con dipendenze, priorita e agente assegnato (Fase 15.2) |
+| GET | `/api/orchestrator/plans/:planId` | viewer | Piano con stato dei task e prossimi task pronti |
+
+### Piani di task (Fase 15.2)
+
+`POST /api/orchestrator/plan` suddivide la descrizione in sotto-attivita con
+dipendenze (`dependsOn`), priorita (`normale`/`alta`) e agente selezionato per
+parola chiave (developer/researcher/planner/analyst). Il piano e validato prima
+della restituzione: duplicati, dipendenze inesistenti, cicli (algoritmo di
+Kahn), descrizioni vuote e numero massimo di step sono rifiutati con `400`.
+I task transitano per `pending -> running -> completed/failed/timeout` con
+retry controllati (cap `ORCH_MAX_RETRIES`); i task `running` interrotti da un
+riavvio tornano `pending` o `failed` oltre `ORCH_STEP_TIMEOUT_MS`.
+
+## Agent Governance (Fase 15.1)
+
+| Metodo | Endpoint | Ruolo | Descrizione |
+| ------ | -------- | ----- | ----------- |
+| GET | `/api/agents/governance` | viewer | Registro agenti: identita, ruolo, permessi, stato, health, attivita |
+| POST | `/api/agents/governance/:id/disable` | admin | Disattiva un agente (anche a livello di servizio) |
+| POST | `/api/agents/governance/:id/enable` | admin | Riattiva un agente |
+
+Nessun agente puo aumentare autonomamente i propri privilegi: le mutazioni
+(enable/disable/revoke/permessi) sono consentite solo a un'identita admin o al
+sistema, e ogni esecuzione strumento passata a ToolPlus e ogni messaggio in
+uscita e sottoposto ad `assertAllowed()` (least privilege, fail-closed).
+
+## Cross-Review (Fase 15.3)
+
+| Metodo | Endpoint | Ruolo | Descrizione |
+| ------ | -------- | ----- | ----------- |
+| GET | `/api/agents/cross-review` | viewer | Riepilogo revisioni per classificazione e conflitti aperti |
+| GET | `/api/agents/cross-review?taskId=X` | viewer | Revisioni e verdetto (`unreviewed/agreed/conflict/arbitrated`) di un task |
+| POST | `/api/agents/cross-review/arbitrate` | admin | `{taskId, classification, motivation}` arbitraggio di un conflitto |
+
+Classificazioni ammesse: `Verified`, `Partially verified`, `Unverified`,
+`Contradictory`, `Rejected`. Un `Verified` richiede evidenze non vuote; la
+self-review e bloccata (reviewer diverso dall'executor); l'arbitro non puo
+essere uno dei reviewer e solo uno stato `conflict` e arbitrabile.
 
 ## ToolPlus (Fase 10, conferme Fase 14)
 

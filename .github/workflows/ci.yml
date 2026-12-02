@@ -37,6 +37,9 @@ jobs:
           node tests/ai.test.js
           node tests/security.test.js
           node tests/orchestrator.test.js
+          node tests/governance.test.js
+          node tests/crossReview.test.js
+          node tests/taskPlanner.test.js
 
       - name: Test integrazione (server dedicato)
         env:

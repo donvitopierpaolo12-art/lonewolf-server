@@ -113,6 +113,63 @@ function render() {
     ])
   );
 
+  // METRICHE AGENT GOVERNANCE / TASK PLANNER / CROSS-REVIEW (Fase 15).
+  const govSnap = agents.snapshot().governance;
+  if (govSnap) {
+    sections.push(
+      line('lonewolf_agent_governance_registered', 'gauge', 'Agents registered in governance', [
+        { value: govSnap.total }
+      ])
+    );
+    sections.push(line('lonewolf_agent_governance_enabled', 'gauge', 'Agents enabled', [{ value: govSnap.enabled }]));
+    sections.push(line('lonewolf_agent_governance_revoked', 'gauge', 'Agents revoked', [{ value: govSnap.revoked }]));
+    for (const [status, count] of Object.entries(govSnap.byStatus || {})) {
+      sections.push(
+        line('lonewolf_agent_governance_by_status', 'gauge', 'Agents by operational status', [
+          { labels: { status }, value: count }
+        ])
+      );
+    }
+  }
+  const plannerSnap = agents.snapshot().taskPlanner;
+  if (plannerSnap) {
+    sections.push(
+      line('lonewolf_task_planner_plans', 'gauge', 'Task planner plans stored', [{ value: plannerSnap.plans }])
+    );
+    sections.push(
+      line('lonewolf_task_planner_tasks_completed_total', 'counter', 'Planner tasks completed', [
+        { value: plannerSnap.completed }
+      ])
+    );
+    sections.push(
+      line('lonewolf_task_planner_tasks_failed_total', 'counter', 'Planner tasks failed or timed out', [
+        { value: plannerSnap.failed }
+      ])
+    );
+    if (plannerSnap.avgDurationMs !== null) {
+      sections.push(
+        line('lonewolf_task_planner_avg_duration_ms', 'gauge', 'Average task duration in ms', [
+          { value: plannerSnap.avgDurationMs }
+        ])
+      );
+    }
+  }
+  const reviewSnap = agents.snapshot().crossReview;
+  if (reviewSnap) {
+    for (const [classification, count] of Object.entries(reviewSnap.byClassification || {})) {
+      sections.push(
+        line('lonewolf_cross_review_total', 'counter', 'Cross-review results by classification', [
+          { labels: { classification }, value: count }
+        ])
+      );
+    }
+    sections.push(
+      line('lonewolf_cross_review_open_conflicts', 'gauge', 'Cross-review conflicts awaiting arbitration', [
+        { value: reviewSnap.openConflicts }
+      ])
+    );
+  }
+
   return `${sections.join('\n\n')}\n`;
 }
 

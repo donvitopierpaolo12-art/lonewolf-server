@@ -97,8 +97,28 @@
     }
   }
 
+  async function refreshGovernance() {
+    try {
+      const data = await fetchJson('/api/agents');
+      const gov = data.governance || { total: 0, enabled: 0, byStatus: { online: 0 }, agents: [], activity: [] };
+      const review = data.crossReview || { totalReviews: 0, openConflicts: 0 };
+      const planner = data.taskPlanner || { plans: 0 };
+      setBadge($('gov-badge'), data.running === true, 'ONLINE', 'OFFLINE');
+      $('gov-total').textContent = fmt(gov.total);
+      $('gov-enabled').textContent = fmt(gov.enabled);
+      $('gov-online').textContent = fmt(gov.byStatus ? gov.byStatus.online : 0);
+      $('gov-reviews').textContent = fmt(review.totalReviews);
+      $('gov-conflicts').textContent = fmt(review.openConflicts);
+      $('gov-plans').textContent = fmt(planner.plans);
+      fillList($('gov-agents'), gov.agents, (a) => `${a.id} · ${a.role} · ${a.enabled && !a.revoked ? 'abilitato' : a.revoked ? 'REVOCATO' : 'disattivato'} · ${a.status} · permessi ${a.permissions.length} · attivita ${a.activityCount}`);
+      fillList($('gov-activity'), gov.activity || [], (e) => `${new Date(e.ts).toLocaleTimeString('it-IT')} · [${e.type}] ${e.target || ''}${e.reason ? ' · ' + e.reason : ''}`);
+    } catch (err) {
+      setBadge($('gov-badge'), false, 'ONLINE', 'OFFLINE');
+    }
+  }
+
   function refreshAll() {
-    Promise.allSettled([refreshAi(), refreshOrchestrator(), refreshTools(), refreshMonitoring()]);
+    Promise.allSettled([refreshAi(), refreshOrchestrator(), refreshTools(), refreshMonitoring(), refreshGovernance()]);
   }
 
   refreshAll();

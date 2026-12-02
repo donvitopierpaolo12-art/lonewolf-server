@@ -26,7 +26,23 @@ router.get('/', (req, res) => {
     agents: {
       core: agentsSnap.core ? { status: agentsSnap.core.status, errors: agentsSnap.core.errors } : null,
       guard: agentsSnap.guard ? { status: agentsSnap.guard.status, threatLevel: agentsSnap.guard.threatLevel } : null,
-      orchestrator: { stats: orchestrator.snapshot().stats }
+      orchestrator: { stats: orchestrator.snapshot().stats },
+      governance: agentsSnap.governance
+        ? {
+            total: agentsSnap.governance.total,
+            enabled: agentsSnap.governance.enabled,
+            revoked: agentsSnap.governance.revoked,
+            byStatus: agentsSnap.governance.byStatus
+          }
+        : null,
+      taskPlanner: agentsSnap.taskPlanner,
+      crossReview: agentsSnap.crossReview
+        ? {
+            totalReviews: agentsSnap.crossReview.totalReviews,
+            byClassification: agentsSnap.crossReview.byClassification,
+            openConflicts: agentsSnap.crossReview.openConflicts
+          }
+        : null
     },
     ai: { mode: aiSnap.engine.mode, providers: aiSnap.engine.providers.chain, totals: aiSnap.engine.providers.totals },
     tools: { executed: tools.runner.snapshot().runner.executed, failed: tools.runner.snapshot().runner.failed },

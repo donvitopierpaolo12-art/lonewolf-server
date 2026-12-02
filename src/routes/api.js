@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const config = require('../config');
 const agents = require('../agents');
+const { requireRole } = require('../auth/auth');
 const metrics = require('../metrics/metrics');
 const security = require('../security/security');
 const sse = require('../sse/events');
@@ -55,6 +56,56 @@ router.get('/agents', (req, res) => {
     success: true,
     ...agents.snapshot()
   });
+});
+
+// GOVERNANCE (Fase 15.1): registro degli agenti in sola lettura per i viewer;
+// attivazione/disattivazione riservata agli admin. Le stesse regole sono
+// applicate a livello di servizio: un chiamante non admin e rifiutato anche
+// chiamando direttamente il modulo.
+router.get('/agents/governance', requireRole('viewer'), (req, res) => {
+  res.json({ success: true, ...agents.governance.snapshot() });
+});
+
+router.post('/agents/governance/:id/disable', requireRole('admin'), (req, res) => {
+  const verdict = agents.governance.setEnabled(req.params.id, false, req.identity);
+  if (!verdict.ok) return res.status(400).json({ success: false, error: verdict.reason });
+  security.noteSystemEvent('agent_governance', `agente ${verdict.id} disattivato da ${req.identity.id}`);
+  res.json({ success: true, ...verdict });
+});
+
+router.post('/agents/governance/:id/enable', requireRole('admin'), (req, res) => {
+  const verdict = agents.governance.setEnabled(req.params.id, true, req.identity);
+  if (!verdict.ok) return res.status(400).json({ success: false, error: verdict.reason });
+  security.noteSystemEvent('agent_governance', `agente ${verdict.id} riattivato da ${req.identity.id}`);
+  res.json({ success: true, ...verdict });
+});
+
+// CROSS-REVIEW (Fase 15.3): revisioni ed esiti consultabili; l'arbitraggio in
+// caso di disaccordo e riservato agli admin (anche a livello di servizio).
+router.get('/agents/cross-review', requireRole('viewer'), (req, res) => {
+  const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : null;
+  if (taskId) {
+    return res.json({
+      success: true,
+      taskId,
+      verdict: agents.crossReview.verdictFor(taskId),
+      reviews: agents.crossReview.reviewsFor(taskId)
+    });
+  }
+  res.json({ success: true, ...agents.crossReview.snapshot() });
+});
+
+router.post('/agents/cross-review/arbitrate', requireRole('admin'), (req, res) => {
+  const body = req.body || {};
+  const verdict = agents.crossReview.arbitrate({
+    taskId: typeof body.taskId === 'string' ? body.taskId : '',
+    arbiterId: `admin:${req.identity.id}`,
+    classification: typeof body.classification === 'string' ? body.classification : '',
+    motivation: typeof body.motivation === 'string' ? body.motivation : ''
+  });
+  if (!verdict.ok) return res.status(400).json({ success: false, error: verdict.reason });
+  security.noteSystemEvent('cross_review', `arbitraggio task ${verdict.taskId} da ${req.identity.id}`);
+  res.json({ success: true, ...verdict });
 });
 
 router.post('/security/unblock', (req, res) => {
