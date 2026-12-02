@@ -40,6 +40,8 @@ Ruoli: `viewer` (lettura aree protette) < `operator` (esecuzione AI/tool/task) <
 | POST | `/api/orchestrator/task` | operator | `{description}` -> steps eseguiti con esito verificato |
 | POST | `/api/orchestrator/plan` | operator | `{description}` -> piano di task con dipendenze, priorita e agente assegnato (Fase 15.2) |
 | GET | `/api/orchestrator/plans/:planId` | viewer | Piano con stato dei task e prossimi task pronti |
+| POST | `/api/orchestrator/plans/:planId/execute` | operator | Esegue il piano attraverso l'orchestrator: governance, dipendenze, retry con backoff; 409 se gia in esecuzione |
+| POST | `/api/orchestrator/plans/:planId/cancel` | operator | Cancellazione controllata di un piano in esecuzione |
 
 ### Piani di task (Fase 15.2)
 
@@ -75,8 +77,14 @@ uscita e sottoposto ad `assertAllowed()` (least privilege, fail-closed).
 
 Classificazioni ammesse: `Verified`, `Partially verified`, `Unverified`,
 `Contradictory`, `Rejected`. Un `Verified` richiede evidenze non vuote; la
-self-review e bloccata (reviewer diverso dall'executor); l'arbitro non puo
-essere uno dei reviewer e solo uno stato `conflict` e arbitrabile.
+self-review e bloccata e il revisore deve essere un agente abilitato in
+governance, diverso dall'executor: il revisore analizza INDIPENDENTEMENTE il
+risultato grezzo (non il verdetto dell'executor) e lo confronta con
+l'obiettivo originale. In caso di disaccordo tra revisioni interviene
+automaticamente un TERZO agente (diverso da executor e reviewer) che arbitra
+sul risultato grezzo; il controllo amministrativo via endpoint resta
+disponibile. Se non esistono agenti indipendenti disponibili il risultato
+resta `Unverified` con il motivo registrato.
 
 ## ToolPlus (Fase 10, conferme Fase 14)
 

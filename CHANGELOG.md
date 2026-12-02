@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.3.0 — Fase 15R: revisione e hardening dell'integrazione (in corso, non ancora rilasciata)
+
+### Governance — autorizzazioni granulari reali
+- Il protocollo applica ora `governance.assertAllowed()` con PERMESSO GRANULARE per tipo di messaggio (task_assign -> `assign_tasks`, task_result -> `reply_to_core`, threat_report -> `report_to_core`, ...), oltre all'abilitazione del mittente; anche il DESTINATARIO deve essere un agente abilitato.
+- Validazione strutturale del payload: oggetto richiesto, `taskId` obbligatorio per i messaggi di task (anti-injection sul routing).
+- Test: escalation (un agente non puo auto-elevare permessi/ruolo ne mutare il registro), impersonificazione (mittente non registrato rifiutato), permesso mancante, revisore disabilitato rifiutato (39 check).
+
+### Cross-Review — revisione indipendente reale
+- Il revisore NON e piu fisso su `core`: viene selezionato un SECONDO AGENTE diverso dall'executor (preferiti gli specialisti con capacita di analisi reale, poi guard/core come riserva), che analizza indipendentemente il risultato GREZZO (non il verdetto) e lo confronta con l'obiettivo originale.
+- Evidenze reali: digest del risultato executor + analisi indipendente del revisore; nessuna evidenza inventata; se non ci sono agenti indipendenti disponibili l'esito resta `Unverified` con motivo.
+- ARBITRAGGIO AUTOMATICO: in caso di disaccordo tra revisioni un TERZO agente (diverso da executor e reviewer, abilitato in governance) valuta il risultato grezzo e produce il verdetto; il controllo amministrativo via `POST /api/agents/cross-review/arbitrate` resta invariato.
+- Il revisore deve essere un agente abilitato in governance (fail-closed); l'arbitro automatico solo lato sistema.
+- Test: disaccordo/conflict/arbitrato, arbitro non registrato rifiutato, arbitraggio senza conflitto rifiutato (25 check).
+
+### Task Planner — ciclo di esecuzione completo
+- Nuovo `src/agents/planRunner.js`: collega i piani all'orchestrator — task pronti (dipendenze completate) -> controllo governance dell'agente assegnato -> esecuzione passo via protocollo -> registrazione esito -> task successivi -> chiusura del piano.
+- Prevenzione doppia esecuzione (lock in-process; task running non riavviabile), retry limitati (cap `ORCH_MAX_RETRIES`) con backoff esponenziale breve, nessun ciclo infinito (cap iterazioni), cancellazione controllata.
+- Nuovi endpoint: `POST /api/orchestrator/plans/:planId/execute` (operator, 409 se gia in esecuzione) e `POST /api/orchestrator/plans/:planId/cancel` (operator).
+- Test dedicati: esecuzione end-to-end, doppia esecuzione, agente disabilitato, cancellazione, orchestratore fermo (15 check).
+
+### Memory & Protocollo — hardening
+- Scan anti-segreti: correzione bypass con prefisso maiuscolo (`SK-...` ora bloccato, regex case-insensitive).
+- Metriche Prometheus aggiuntive: `lonewolf_task_planner_tasks_pending` e `lonewolf_task_planner_tasks_running` (stati reali dei task).
+
+### Test end-to-end della catena integrata
+- Nuovo `tests/intelligence_chain.test.js` (25 check): dimostra la catena completa Task Planner -> Governance -> Protocollo -> Executor -> Cross-Review -> Persistenza (recovery) -> Monitoring con agenti deterministici; aggiunto alla CI insieme a `tests/planRunner.test.js`.
+
 ## 2.2.0 — Fase 15 (in corso, non ancora rilasciata)
 
 ### 15.1 — Agent Governance
