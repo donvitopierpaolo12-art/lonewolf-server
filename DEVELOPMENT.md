@@ -1,0 +1,55 @@
+# LONEWOLF SERVER — Guida allo sviluppo
+
+## Ambienti
+
+| Ambiente | Attivazione | Note |
+| -------- | ----------- | ---- |
+| development | default (`NODE_ENV` non impostato) | `npm run dev` con riavvio automatico |
+| testing | `NODE_ENV=test` + `DATA_DIR` dedicato | le suite restart/errors creano i propri DATA_DIR |
+| production | `NODE_ENV=production`, `ADMIN_TOKEN` e `LONEWOLF_API_KEYS` obbligatori | dietro reverse proxy impostare `TRUST_PROXY=true` |
+
+## Variabili di ambiente complete
+
+### Server e rete
+`PORT` (3000) · `HOST` (0.0.0.0) · `TRUST_PROXY` (false) · `CORS_ORIGIN` (nessuno)
+
+### Sicurezza
+`ADMIN_TOKEN` · `LONEWOLF_API_KEYS` (JSON) · `RATE_WINDOW_MS` (60000) · `RATE_LIMIT_MAX` (120) · `BLOCK_DURATION_MS` (300000) · `SUSPICIOUS_THRESHOLD` (8) · `MUTATION_WINDOW_MS` (60000) · `MUTATION_MAX` (30)
+
+### Agenti CORE & GUARD
+`CORE_CHECK_MS` (5000) · `CORE_CPU_THRESHOLD` (90) · `CORE_HEAP_THRESHOLD` (90) · `GUARD_WINDOW_MS` (60000) · `GUARD_REPEATED_THRESHOLD` (5) · `GUARD_BURST_THRESHOLD` (25) · `GUARD_CAUTION_THRESHOLD` (5) · `GUARD_ALERT_THRESHOLD` (15) · `GUARD_DIGEST_MS` (15000)
+
+### Orchestratore
+`ORCH_STEP_TIMEOUT_MS` (5000) · `ORCH_MAX_STEPS` (10) · `ORCH_MAX_RETRIES` (1)
+
+### AI Core
+`AI_PROVIDERS` (JSON array) · `AI_REQUEST_TIMEOUT_MS` (20000) · `AI_MAX_RETRIES` (2) · `AI_MAX_CONTEXT` (10) · `AI_MEMORY_LIMIT` (50) · `AI_MAX_OUTPUT_BYTES` (262144)
+
+### ToolPlus
+`TOOL_TIMEOUT_MS` (5000) · `TOOL_MAX_OUTPUT_BYTES` (262144) · `TOOL_CONFIRM_TTL_MS` (300000)
+
+### Persistenza
+`DATA_DIR` · `STATE_SAVE_MS` (10000) · `SHUTDOWN_TIMEOUT_MS` (5000)
+
+## Comandi
+
+```bash
+npm start | npm run dev
+npm run test:unit | npm test | npm run test:agents | npm run test:restart | npm run test:errors | npm run test:load
+npm run lint | npm run format:check | npm run format
+```
+
+## CI (GitHub Actions)
+
+Workflow `.github/workflows/ci.yml`, matrice Node 20/22:
+
+1. install -> 2. eslint -> 3. prettier --check -> 4. `npm audit --audit-level=critical` -> 5. test unitari -> 6. test integrazione con server dedicato (attesa con `tests/wait_for_server.js`) -> 7. test persistenza/recovery -> 8. test carico SSE -> 9. verifica avvio/arresto controllato.
+
+La pipeline fallisce su errori reali di lint, formattazione, audit critici o test.
+
+## Convenzioni
+
+- CommonJS, nessuna dipendenza runtime oltre express e helmet.
+- Ogni nuovo modulo persistente registra collector + validator in `stateStore`.
+- Nessun segreto nel codice: solo env. Nessun dato simulato: stato dichiarato onestamente.
+- Nuovi endpoint mutanti: sempre `requireRole` e audit via `security.noteSystemEvent`.

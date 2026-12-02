@@ -1,4 +1,5 @@
-const BASE = 'http://localhost:3000';
+successfully downloaded text file (SHA: ec977a922c2b25b19799485fc80dd8dbac448472)
+const BASE = process.env.BASE || 'http://localhost:3000';
 let passed = 0;
 let failed = 0;
 
