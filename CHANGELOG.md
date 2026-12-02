@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.2 — Fase 17.2: limiter dedicato all'autenticazione di /api/security/unblock (in corso, non ancora rilasciata)
+
+### Sicurezza — anti brute force del token amministratore (Fase 17.2)
+- CORRETTO un accesso per brute force: l'eccezione `adminEscape` nel guard (necessaria perché un IP bloccato possa richiedere lo sblocco) bypassava rate limiting generale E controllo dei blocchi IP; i blocchi "sospetti" generati dal fallimento dell'autenticazione venivano a loro volta bypassati, lasciando tentativi illimitati sul token.
+- NUOVO limiter dedicato per IP normalizzato in `security.js`: `adminAuthGate()` (verifica blocco attivo), `noteAdminAuthFailure()` (registra il fallimento; al superamento di `AUTH_ADMIN_MAX_FAILURES`, default 5, nella finestra `AUTH_ADMIN_WINDOW_MS`, default 15 min, blocca la sorgente), `resetAdminAuthFailures()` (azzeramento su autenticazione valida). Durante il blocco la sorgente riceve `429` indipendentemente dal token fornito (anche corretto).
+- Configurazione: `AUTH_ADMIN_MAX_FAILURES` (1–100, default 5), `AUTH_ADMIN_WINDOW_MS` e `AUTH_ADMIN_BLOCK_MS` (1000–3600000, default 900000) — parser `strictInt` fail-fast come tutte le variabili.
+- Mappa limitata: cap 10000 sorgenti con eviction delle più vecchie + pulizia periodica nel timer di cleanup esistente; sblocco manuale di un IP azzera anche il suo contatore; `snapshot()` espone `adminAuthTracked` e i nuovi limiti; il token NON è mai scritto in log o eventi; confronto token invariato con `crypto.timingSafeEqual`.
+- Nuova suite `tests/securityUnblock.test.js` (25 check): test a livello modulo con soglie corte deterministiche (soglia, blocchi indipendenti per IP, IP normalizzato, reset, scadenza, cap mappa) + test HTTP end-to-end su server reale con `TRUST_PROXY` (200/401/429, niente bypass adminEscape con token corretto, IP indipendenti, scadenza, reset, nessuna regressione sugli altri endpoint, nessun token nei log/eventi).
+
 ## 2.5.1 — Fase 17.1: politica di retry unica, validazione rigorosa AI_PROVIDERS/timeout/costi, TRUST_PROXY con CIDR (in corso, non ancora rilasciata)
 
 ### Politica di retry UNICA (Fase 17.1)

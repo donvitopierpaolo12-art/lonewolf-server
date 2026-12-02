@@ -295,6 +295,25 @@ const config = {
       min: 1,
       max: 1000
     }),
+    // Limiter dedicato all'autenticazione di /api/security/unblock (Fase 17.2):
+    // l'eccezione adminEscape bypassa rate limiting e blocchi generali, quindi
+    // i FALLIMENTI di autenticazione su questo endpoint hanno un proprio
+    // contatore per IP, una propria finestra e un proprio blocco temporaneo.
+    adminMaxFailures: strictInt('AUTH_ADMIN_MAX_FAILURES', process.env.AUTH_ADMIN_MAX_FAILURES, {
+      def: 5,
+      min: 1,
+      max: 100
+    }),
+    adminAuthWindowMs: strictInt('AUTH_ADMIN_WINDOW_MS', process.env.AUTH_ADMIN_WINDOW_MS, {
+      def: 900000,
+      min: 1000,
+      max: 3600000
+    }),
+    adminAuthBlockMs: strictInt('AUTH_ADMIN_BLOCK_MS', process.env.AUTH_ADMIN_BLOCK_MS, {
+      def: 900000,
+      min: 1000,
+      max: 3600000
+    }),
     maxPayloadBytes: parseMaxPayloadBytes(process.env.MAX_PAYLOAD_BYTES),
     // Vedi parseTrustProxy: 'true' -> 'loopback'; 'false' -> false; hop -> numero.
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),

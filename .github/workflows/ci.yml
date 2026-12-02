@@ -44,6 +44,7 @@ jobs:
           node tests/aiReasoningRetry.test.js
           node tests/config.test.js
           node tests/security.test.js
+          node tests/securityUnblock.test.js
           node tests/orchestrator.test.js
           node tests/governance.test.js
           node tests/crossReview.test.js

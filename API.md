@@ -23,6 +23,26 @@ Ruoli: `viewer` (lettura aree protette) < `operator` (esecuzione AI/tool/task) <
 | GET | `/api/agents` | Stato CORE e GUARD, registro, comunicazioni |
 | POST | `/api/security/unblock` | Sblocco IP (admin; IPv4 e IPv6) |
 
+### Sblocco amministrativo e limiter dedicato (Fase 17.2)
+
+`POST /api/security/unblock` con header `x-lonewolf-admin: $ADMIN_TOKEN` e body
+`{"ip": "<IPv4 o IPv6>"}`. Il confronto del token usa `crypto.timingSafeEqual`
+e il token non è mai scritto in log o eventi.
+
+Questo endpoint è VOLUTAMENTE escluso dal rate limiting generale e dal controllo
+dei blocchi IP (eccezione `adminEscape`: un IP bloccato deve poter richiedere lo
+sblocco). Per impedire il brute force del token, l'autenticazione di QUESTO
+endpoint ha un limiter dedicato per IP normalizzato:
+
+- fallimenti di autenticazione (header assente o errato): `401`;
+- al superamento di `AUTH_ADMIN_MAX_FAILURES` (default 5) nella finestra
+  `AUTH_ADMIN_WINDOW_MS` (default 15 min): la sorgente è bloccata e riceve
+  `429` con `retryAfterMs` — indipendentemente dal token fornito (anche
+  corretto) finché il blocco non scade (`AUTH_ADMIN_BLOCK_MS`, default 15 min);
+- un'autenticazione VALIDA azzera il contatore della sorgente;
+- lo sblocco manuale di un IP azzera anche il suo contatore di fallimenti;
+- gli altri endpoint NON sono influenzati da questo limiter.
+
 ## AI Core (Fase 8)
 
 | Metodo | Endpoint | Ruolo | Descrizione |

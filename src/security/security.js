@@ -6,7 +6,9 @@ const counters = {
   blockedRequests: 0,
   suspiciousAttempts: 0,
   anomaliesDetected: 0,
-  blocksIssued: 0
+  blocksIssued: 0,
+  adminAuthFailures: 0,
+  adminAuthBlocked: 0
 };
 
 const log = [];
@@ -15,6 +17,78 @@ const suspicious = new Map();
 const blocked = new Map();
 const lastLoggedAt = new Map();
 const mutations = new Map(); // identità -> { count, windowStart } per il limite di operazioni amministrative
+
+// ============================================================
+// LIMITER DEDICATO ALL'AUTENTICAZIONE DI /api/security/unblock
+// (Fase 17.2 — correzione brute force del token amministratore)
+// L'eccezione adminEscape nel guard è necessaria perché un IP bloccato possa
+// comunque richiedere lo sblocco, ma bypassa il rate limiting generale E il
+// controllo dei blocchi: senza un limite dedicato, tentativi ripetuti con
+// token errato restano possibili senza tetto (il blocco "sospetto" generato
+// da noteInvalidPayload viene a sua volta bypassato da adminEscape).
+// Regole:
+//   - contatore FALLIMENTI di autenticazione per IP NORMALIZZATO;
+//   - superata la soglia -> la sorgente è bloccata temporaneamente (HTTP 429)
+//     INDIPENDENTEMENTE dal token fornito (anche corretto, finché scade);
+//   - autenticazione VALIDA -> contatore della sorgente azzerato;
+//   - la mappa è limitata (cap + eviction) e ripulita dal timer di cleanup;
+//   - il token NON è mai incluso in log o eventi (solo il numero di tentativi).
+// ============================================================
+const adminAuthFailures = new Map(); // ip normalizzato -> { count, windowStart, blockedUntil }
+const ADMIN_AUTH_TRACKED_MAX = 10000; // cap: la mappa non può crescere senza limiti
+
+function evictAdminAuthIfNeeded() {
+  if (adminAuthFailures.size <= ADMIN_AUTH_TRACKED_MAX) return;
+  const entries = [...adminAuthFailures.entries()].sort((a, b) => a[1].windowStart - b[1].windowStart);
+  const daRimuovere = adminAuthFailures.size - ADMIN_AUTH_TRACKED_MAX;
+  for (let i = 0; i < daRimuovere; i += 1) adminAuthFailures.delete(entries[i][0]);
+}
+
+// Verifica se la sorgente è attualmente bloccata per fallimenti di
+// autenticazione amministrativa. Un blocco scaduto rimette la sorgente pulita.
+function adminAuthGate(ip) {
+  const key = normalizeIp(ip);
+  const now = Date.now();
+  const entry = adminAuthFailures.get(key);
+  if (!entry) return { blocked: false };
+  if (entry.blockedUntil > now) {
+    return { blocked: true, retryAfterMs: entry.blockedUntil - now };
+  }
+  if (entry.blockedUntil && entry.blockedUntil <= now) {
+    adminAuthFailures.delete(key);
+  }
+  return { blocked: false };
+}
+
+// Registra un fallimento di autenticazione amministrativa per la sorgente.
+function noteAdminAuthFailure(ip) {
+  const key = normalizeIp(ip);
+  const now = Date.now();
+  counters.adminAuthFailures += 1;
+  let entry = adminAuthFailures.get(key);
+  if (!entry || now - entry.windowStart >= config.security.adminAuthWindowMs) {
+    entry = { count: 0, windowStart: now, blockedUntil: 0 };
+    adminAuthFailures.set(key, entry);
+  }
+  entry.count += 1;
+  evictAdminAuthIfNeeded();
+  if (entry.count >= config.security.adminMaxFailures) {
+    entry.blockedUntil = now + config.security.adminAuthBlockMs;
+    counters.adminAuthBlocked += 1;
+    recordEvent(
+      'admin_auth_blocked',
+      ip,
+      `Autenticazione amministrativa: troppi tentativi falliti (${entry.count}) · blocco temporaneo`
+    );
+    return { blocked: true, retryAfterMs: config.security.adminAuthBlockMs, attempts: entry.count };
+  }
+  return { blocked: false, attempts: entry.count };
+}
+
+// Autenticazione valida: azzera il contatore dei fallimenti della sorgente.
+function resetAdminAuthFailures(ip) {
+  adminAuthFailures.delete(normalizeIp(ip));
+}
 
 const ANOMALY_PATTERNS = [
   { name: 'path_traversal', regex: /(?:^|[?&=/])\.\.(?:\/|\\|%2f|%5c)/i },
@@ -240,9 +314,14 @@ function snapshot() {
       maxRequests: config.security.maxRequests,
       blockDurationSec: config.security.blockDurationMs / 1000,
       suspiciousThreshold: config.security.suspiciousThreshold,
-      mutationMax: config.auth.mutationMax
+      mutationMax: config.auth.mutationMax,
+      adminMaxFailures: config.security.adminMaxFailures,
+      adminAuthBlockSec: config.security.adminAuthBlockMs / 1000
     },
     counters: countSnapshot(),
+    // Sorgenti attualmente tracciate dal limiter di autenticazione amministrativa
+    // (osservabilità del limite in memoria: mai contenuti dei token).
+    adminAuthTracked: adminAuthFailures.size,
     blockedSources: Array.from(blocked.entries()).map(([ip, entry]) => ({
       source: maskIp(ip),
       reason: entry.reason,
@@ -257,6 +336,9 @@ function unblock(ipInput) {
   const removed = blocked.delete(normalized);
   hits.delete(normalized);
   suspicious.delete(normalized);
+  // Lo sblocco manuale azzerar anche il contatore dei fallimenti di
+  // autenticazione amministrativa della sorgente (Fase 17.2).
+  adminAuthFailures.delete(normalized);
   if (removed) {
     recordEvent('manual_unblock', normalized, 'Sblocco manuale eseguito da amministratore');
   }
@@ -354,6 +436,12 @@ function startCleanup() {
     for (const [id, entry] of mutations) {
       if (now - entry.windowStart >= config.auth.mutationWindowMs) mutations.delete(id);
     }
+    for (const [ip, entry] of adminAuthFailures) {
+      const bloccoScaduto = !entry.blockedUntil || entry.blockedUntil <= now;
+      if (bloccoScaduto && now - entry.windowStart >= config.security.adminAuthWindowMs) {
+        adminAuthFailures.delete(ip);
+      }
+    }
   }, 30000);
   if (cleanupTimer.unref) cleanupTimer.unref();
 }
@@ -375,5 +463,8 @@ module.exports = {
   restore,
   noteSystemEvent,
   mutationLimit,
-  decodeCandidates
+  decodeCandidates,
+  adminAuthGate,
+  noteAdminAuthFailure,
+  resetAdminAuthFailures
 };

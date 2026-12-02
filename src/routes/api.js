@@ -116,6 +116,19 @@ router.post('/security/unblock', (req, res) => {
     });
   }
 
+  // LIMITER DEDICATO (Fase 17.2): l'eccezione adminEscape nel guard bypassa
+  // rate limiting generale e controllo dei blocchi IP; senza questo gate la
+  // sorgente potrebbe tentare brute force del token senza limiti. Il gate è
+  // per IP normalizzato e vale indipendentemente dal token fornito.
+  const gate = security.adminAuthGate(req.ip);
+  if (gate.blocked) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too Many Requests',
+      retryAfterMs: gate.retryAfterMs
+    });
+  }
+
   const provided = req.get('x-lonewolf-admin') || '';
   const expected = config.adminToken || '';
   const safeEqual = (a, b) => {
@@ -128,12 +141,24 @@ router.post('/security/unblock', (req, res) => {
     return crypto.timingSafeEqual(bufA, bufB);
   };
   if (!safeEqual(provided, expected)) {
+    const verdict = security.noteAdminAuthFailure(req.ip);
     security.noteInvalidPayload(req);
+    if (verdict.blocked) {
+      // Soglia raggiunta con questo tentativo: blocco immediato (HTTP 429).
+      return res.status(429).json({
+        success: false,
+        error: 'Too Many Requests',
+        retryAfterMs: verdict.retryAfterMs
+      });
+    }
     return res.status(401).json({
       success: false,
       error: 'Token amministratore mancante o non valido'
     });
   }
+
+  // Autenticazione valida: il contatore dei fallimenti della sorgente si azzera.
+  security.resetAdminAuthFailures(req.ip);
 
   const ip = typeof req.body.ip === 'string' ? req.body.ip.trim() : '';
   // Validazione IPv4 e IPv6 (le sorgenti bloccate possono essere IPv6: lo sblocco deve seguirle)
