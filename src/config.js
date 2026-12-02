@@ -96,6 +96,12 @@ const config = {
     // Valore già validato da parseMaxSessions: intero in [1, 10000], default 200.
     maxSessions: parsedMaxSessions.value,
     memoryLimit: Number(process.env.AI_MEMORY_LIMIT) || 50,
+    // TTL delle voci di memoria (ms): oltre la scadenza non sono piu' servite.
+    // 0 disabilita la scadenza. Default: 30 giorni.
+    memoryTtlMs:
+      process.env.AI_MEMORY_TTL_MS != null && process.env.AI_MEMORY_TTL_MS !== ''
+        ? Math.max(0, Math.floor(Number(process.env.AI_MEMORY_TTL_MS) || 0))
+        : 30 * 24 * 60 * 60 * 1000,
     maxOutputBytes: Number(process.env.AI_MAX_OUTPUT_BYTES) || 262144
   },
   agents: {

@@ -181,6 +181,63 @@ async function main() {
     memory.list(10).some((m) => m.lesson.includes('prezzi'))
   );
 
+  console.log('--- MEMORY MANAGER FASE 15.4 (dedupe, segreti, TTL) ---');
+  const dup = memory.remember({
+    lesson: 'Le risposte su prezzi vanno sempre verificate su fonte ufficiale',
+    source: 'test'
+  });
+  check('lezione identica rifiutata come duplicata', dup.ok === false && dup.reason === 'lezione duplicata');
+  check('duplicato referenzia la voce esistente', typeof dup.duplicateOf === 'string' && dup.duplicateOf.length > 0);
+  const dupNoisy = memory.remember({ lesson: 'le   RISPOSTE su PREZZI vanno sempre verificate su fonte ufficiale' });
+  check(
+    'duplicato rilevato anche con spazi/maiuscole differenti',
+    dupNoisy.ok === false && dupNoisy.reason === 'lezione duplicata'
+  );
+  const secretKey = memory.remember({ lesson: 'usa questa chiave api_key=abcd1234efgh5678' });
+  check('lezione con assegnazione credenziale rifiutata', secretKey.ok === false && /segreto/.test(secretKey.reason));
+  const secretSk = memory.remember({ lesson: 'chiave sk-abcdefghijklmnop1234567890 memorizzata per errore' });
+  check('lezione con chiave sk- rifiutata', secretSk.ok === false && /segreto/.test(secretSk.reason));
+  const secretJwt = memory.remember({
+    lesson: 'token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c6'
+  });
+  check('lezione con JWT rifiutata', secretJwt.ok === false && /segreto/.test(secretJwt.reason));
+  const secretPem = memory.remember({ lesson: 'salva -----BEGIN RSA PRIVATE KEY----- nel contesto' });
+  check('lezione con blocco chiave privata rifiutata', secretPem.ok === false && /segreto/.test(secretPem.reason));
+  check(
+    'nessuna lezione con segreti elencata',
+    memory.list(50).every((m) => memory.containsSecret(m.lesson) === null)
+  );
+  check(
+    'lezione legittima con parola "token" generica accettata',
+    memory.remember({ lesson: 'il token di sessione scade dopo 15 minuti di inattivita' }).ok === true
+  );
+  // TTL: voce con timestamp oltre la scadenza eliminata dalla vista e dal riavvio simulato.
+  const beforeCount = memory.list(100).length;
+  const expiredData = {
+    memory: [
+      {
+        id: 'mem-expired',
+        ts: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString(),
+        lesson: 'lezione scaduta da rimuovere',
+        source: 'test'
+      }
+    ]
+  };
+  memory.restore(expiredData);
+  const afterRestore = memory.list(100);
+  check('voce scaduta non restituita da list (TTL)', !afterRestore.some((m) => m.id === 'mem-expired'));
+  check('TTL non rimuove voci fresche', afterRestore.length >= beforeCount);
+  const freshRestored = {
+    memory: [
+      { id: 'mem-fresh', ts: new Date().toISOString(), lesson: 'lezione fresca da ripristinare', source: 'test' }
+    ]
+  };
+  memory.restore(freshRestored);
+  check(
+    'voce fresca ripristinata e servita',
+    memory.list(100).some((m) => m.id === 'mem-fresh')
+  );
+
   console.log('--- REASONING ENGINE (deterministico) ---');
   const result = await ai.reason({
     goal: 'Pianifica lancio prodotto: preparare presentazione, poi demo, quindi follow-up',

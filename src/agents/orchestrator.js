@@ -2,6 +2,9 @@ const config = require('../config');
 const eventBus = require('../events/eventBus');
 const protocol = require('./protocol');
 const persist = require('../persist/stateStore');
+const crossReview = require('./crossReview');
+const governance = require('./governance');
+const taskPlanner = require('./taskPlanner');
 const { createSpecialist } = require('./specialistFactory');
 const analyst = require('./analyst');
 const developer = require('./developer');
@@ -80,6 +83,34 @@ function verifyResult(agent, payload, inputLength) {
   return { verified: true };
 }
 
+// CROSS-REVIEW (Fase 15.3): ogni esito di passo viene revisionato da un
+// revisore indipendente (core, mai l'agente esecutore) con classificazione,
+// motivazione ed evidenze. Un risultato NON è verificato solo perché l'agente
+// lo dichiara corretto: la classificazione dipende dalla verifica strutturale.
+function recordReview(taskId, agent, verdict, payload) {
+  const conflictLike = /conflitto|duplicato/i.test(String(verdict.reason || ''));
+  const classification = verdict.verified ? 'Verified' : conflictLike ? 'Contradictory' : 'Unverified';
+  const review = crossReview.submitReview({
+    taskId,
+    executorId: agent,
+    reviewerId: 'core',
+    classification,
+    motivation: verdict.verified
+      ? 'risultato ben formato e coerente con l\u2019input'
+      : String(verdict.reason || 'verifica fallita'),
+    evidences: verdict.verified
+      ? [`risultato serializzato ${JSON.stringify(payload && payload.result).length} byte, agente ${agent}`]
+      : [],
+    errors: verdict.verified ? [] : [String(verdict.reason || 'verifica fallita')],
+    resultDigest: JSON.stringify(payload && (payload.result === undefined ? payload.error : payload.result)).slice(
+      0,
+      200
+    )
+  });
+  if (!review.ok) record(taskId, 'core', false, `cross-review non registrata: ${review.reason}`);
+  return review;
+}
+
 function dispatchStep(taskId, agent, input, description, inputLength) {
   return new Promise((resolve) => {
     const timeout = setTimeout(() => {
@@ -105,6 +136,7 @@ function dispatchStep(taskId, agent, input, description, inputLength) {
         clearInterval(poll);
         clearTimeout(timeout);
         const verdict = verifyResult(agent, payload, inputLength);
+        recordReview(taskId, agent, verdict, payload);
         if (verdict.verified) {
           record(taskId, agent, true, 'risultato verificato');
           resolve({ agent, ok: true, result: payload.result });
@@ -141,6 +173,23 @@ async function run(description) {
   try {
     // 1) pianificazione
     const plan = await dispatchStep(taskId, 'planner', input, `pianifica: ${input.slice(0, 100)}`, input.length);
+
+    // 1b) VALIDAZIONE DEL PIANO (Fase 15.2): il piano dello specialista viene
+    // riformulato nel formato del task planner e validato: duplicati,
+    // dipendenze inesistenti e DIPENDENZE CICLICHE bloccano il task.
+    if (plan.ok) {
+      const steps = (plan.result && Array.isArray(plan.result.steps) ? plan.result.steps : []).map((s, i) => ({
+        id: `step-${i + 1}`,
+        description: String(s.action || ''),
+        dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn.map((d) => `step-${Number(d)}`) : []
+      }));
+      const planCheck = taskPlanner.validatePlan({ tasks: steps });
+      if (!planCheck.ok) {
+        stats.tasksFailed += 1;
+        record(taskId, 'core', false, `piano rifiutato dal validatore: ${planCheck.reason}`);
+        return { ok: false, taskId, error: `piano non valido: ${planCheck.reason}` };
+      }
+    }
 
     // 2) analisi con retry controllato
     let analysis = await dispatchStep(taskId, 'analyst', input, `analizza: ${input.slice(0, 100)}`, input.length);
@@ -189,6 +238,13 @@ function start() {
   stats.startedAt = new Date().toISOString();
   for (const specialist of Object.values(specialists)) specialist.start();
   protocol.register('core', 'task_result', onTaskResult);
+  // Health monitoring in governance: gli agenti partecipanti dichiarano lo
+  // stato operativo al via dell'orchestratore.
+  governance.heartbeat('core', 'online');
+  governance.heartbeat('planner', 'online');
+  governance.heartbeat('analyst', 'online');
+  governance.heartbeat('developer', 'online');
+  governance.heartbeat('researcher', 'online');
   console.log('[ORCHESTRATORE] Agenti specializzati online: analyst, developer, researcher, planner');
 }
 
@@ -197,6 +253,11 @@ function stop() {
   stats.startedAt = null;
   for (const specialist of Object.values(specialists)) specialist.stop();
   protocol.unregisterAll('core');
+  governance.heartbeat('core', 'offline');
+  governance.heartbeat('planner', 'offline');
+  governance.heartbeat('analyst', 'offline');
+  governance.heartbeat('developer', 'offline');
+  governance.heartbeat('researcher', 'offline');
 }
 
 function snapshot() {

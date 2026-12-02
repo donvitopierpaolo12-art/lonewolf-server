@@ -1,4 +1,18 @@
+const crypto = require('crypto');
 const eventBus = require('../events/eventBus');
+
+// NOTA: la governance viene richiesta LAZILMENTE dentro send() per evitare la
+// dipendenza circolare stateStore -> protocol -> governance -> stateStore.
+
+// PROTOCOLLO DI COMUNICAZIONE TRA AGENTI (Fase 9, esteso in Fase 15.5).
+// Ogni messaggio ha una busta standardizzata: message ID, sender, recipient,
+// tipo whitelisted, correlation ID opzionale, timestamp, dimensione payload.
+// Controlli: mittente registrato e abilitato nella governance, tipo consentito
+// dalla whitelist, payload entro il limite dimensionale, deduplicazione dei
+// message ID (finestra), tracciamento completo (audit) e ancore di integrita.
+
+const MAX_PAYLOAD_BYTES = 8192;
+const MAX_DEDUPE_ENTRIES = 500;
 
 const HANDLERS = {
   core: new Map(),
@@ -19,6 +33,7 @@ const ALLOWED = new Map([
 ]);
 
 const comms = [];
+const seenMessageIds = new Set(); // deduplicazione (finestra)
 
 const anchor = { seq: 0, hash: '0'.repeat(64) };
 
@@ -33,49 +48,104 @@ function currentAnchor() {
   return { seq: anchor.seq, hash: anchor.hash };
 }
 
-function record(to, from, type, accepted) {
+function record(to, from, type, accepted, extra = {}) {
   comms.unshift({
     ts: new Date().toISOString(),
     from,
     to,
     type,
-    accepted
+    accepted,
+    messageId: extra.messageId || null,
+    correlationId: extra.correlationId || null,
+    bytes: extra.bytes || 0,
+    reason: extra.reason || null
   });
   if (comms.length > 100) comms.pop();
 }
 
-function send(from, to, type, payload = {}) {
+function send(from, to, type, payload = {}, options = {}) {
+  const governance = require('./governance'); // lazy: evita il ciclo con stateStore
+  const envelope = {
+    messageId:
+      typeof options.messageId === 'string' && options.messageId.length <= 100
+        ? options.messageId
+        : crypto.randomUUID(),
+    correlationId:
+      typeof options.correlationId === 'string' && options.correlationId.length <= 100 ? options.correlationId : null,
+    senderId: from,
+    recipientId: to,
+    type,
+    ts: new Date().toISOString()
+  };
+
+  // Autenticazione/autorizzazione del mittente via governance: l'agente deve
+  // essere registrato, abilitato e non revocato (identita non contraffatabile:
+  // la busta e costruita lato server, mai passata dal client).
+  const govCheck = governance.isEnabled(from)
+    ? { ok: true }
+    : { ok: false, reason: 'mittente non abilitato nella governance' };
+  if (!govCheck.ok) {
+    record(to, from, type, false, { ...envelope, reason: govCheck.reason });
+    return { accepted: false, reason: govCheck.reason };
+  }
+
+  // Deduplicazione: lo stesso message ID non puo essere consegnato due volte.
+  if (seenMessageIds.has(envelope.messageId)) {
+    record(to, from, type, false, { ...envelope, reason: 'messaggio duplicato' });
+    return { accepted: false, reason: 'messaggio duplicato (messageId gia consegnato)' };
+  }
+  seenMessageIds.add(envelope.messageId);
+  if (seenMessageIds.size > MAX_DEDUPE_ENTRIES) {
+    // Finestra: si rimuove il piu vecchio (primo inserito).
+    seenMessageIds.delete(seenMessageIds.values().next().value);
+  }
+
+  // Limite dimensionale del payload.
+  let bytes = 0;
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(payload || {}));
+  } catch (err) {
+    record(to, from, type, false, { ...envelope, reason: 'payload non serializzabile' });
+    return { accepted: false, reason: 'payload non serializzabile' };
+  }
+  if (bytes > MAX_PAYLOAD_BYTES) {
+    record(to, from, type, false, { ...envelope, bytes, reason: 'payload oltre il limite' });
+    return { accepted: false, reason: `payload troppo grande (${bytes} > ${MAX_PAYLOAD_BYTES} byte)` };
+  }
+
   const recipients = HANDLERS[to];
   const allowedTypes = ALLOWED.get(from);
 
   if (!recipients || !allowedTypes) {
-    record('nessuno', from, type, false);
+    record('nessuno', from, type, false, { ...envelope, bytes });
     return { accepted: false, reason: 'mittente o destinatario non registrato' };
   }
   if (!allowedTypes.has(type)) {
-    record(to, from, type, false);
+    record(to, from, type, false, { ...envelope, bytes });
     return { accepted: false, reason: `messaggio "${type}" non consentito per "${from}"` };
   }
 
   const handler = recipients.get(type);
   if (!handler) {
-    record(to, from, type, false);
+    record(to, from, type, false, { ...envelope, bytes });
     return { accepted: false, reason: `nessun gestore attivo per "${type}"` };
   }
 
-  record(to, from, type, true);
+  governance.track(from, `messaggio ${type} -> ${to}`);
+  record(to, from, type, true, { ...envelope, bytes });
   eventBus.publish('agents', {
     scope: 'comm',
     from,
     to,
-    type
+    type,
+    messageId: envelope.messageId
   });
 
   try {
     handler(payload, from);
-    return { accepted: true };
+    return { accepted: true, messageId: envelope.messageId, correlationId: envelope.correlationId };
   } catch (err) {
-    record(to, from, `${type}:error`, false);
+    record(to, from, `${type}:error`, false, { ...envelope, bytes, reason: err.message });
     return { accepted: false, reason: err.message };
   }
 }
