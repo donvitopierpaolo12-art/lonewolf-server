@@ -20,7 +20,7 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Installa dipendenze
-        run: npm install
+        run: npm ci
 
       - name: Lint (ESLint)
         run: npx eslint .
@@ -40,14 +40,16 @@ jobs:
 
       - name: Test integrazione (server dedicato)
         env:
-          ADMIN_TOKEN: lw-admin-CI
+          ADMIN_TOKEN: lw-admin-TEST
           PORT: '3000'
+        # node server.js direttamente (non npm start): il kill deve colpire il PID
+        # del processo node, non quello di npm che non propaga il segnale al figlio.
         run: |
-          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" npm start &
+          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" node server.js &
           SERVER_PID=$!
           node tests/wait_for_server.js http://localhost:3000/api/status 30000
-          ADMIN_TOKEN=lw-admin-CI node tests/integration.test.js
-          ADMIN_TOKEN=lw-admin-CI node tests/agents.test.js
+          ADMIN_TOKEN=lw-admin-TEST node tests/integration.test.js
+          ADMIN_TOKEN=lw-admin-TEST node tests/agents.test.js
           kill $SERVER_PID || true
 
       - name: Test persistenza e recovery (server autonomi)
@@ -55,12 +57,20 @@ jobs:
           node tests/restart.test.js
           node tests/errors.test.js
 
-      - name: Test carico SSE
-        run: node tests/load_sse.test.js
+      - name: Test carico SSE (server dedicato)
+        env:
+          ADMIN_TOKEN: lw-admin-TEST
+          PORT: '3000'
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-load" node server.js &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://localhost:3000/api/status 30000
+          node tests/load_sse.test.js
+          kill $SERVER_PID || true
 
       - name: Verifica avvio e arresto controllato
         run: |
-          DATA_DIR="$RUNNER_TEMP/lonewolf-boot" ADMIN_TOKEN=lw-admin-CI PORT=3210 node server.js &
+          DATA_DIR="$RUNNER_TEMP/lonewolf-boot" ADMIN_TOKEN=lw-admin-TEST PORT=3210 node server.js &
           SERVER_PID=$!
           node tests/wait_for_server.js http://localhost:3210/api/status 30000
           kill -TERM $SERVER_PID
