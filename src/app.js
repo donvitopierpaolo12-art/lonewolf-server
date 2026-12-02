@@ -34,7 +34,9 @@ app.use(
   })
 );
 
-app.use(express.json({ limit: '100kb' }));
+// Limite payload configurabile via MAX_PAYLOAD_BYTES (Fase 17): prima la
+// variabile era validata ma IGNORATA (limit cablato a '100kb').
+app.use(express.json({ limit: config.security.maxPayloadBytes }));
 
 app.use(cors.middleware);
 app.use(security.guard);

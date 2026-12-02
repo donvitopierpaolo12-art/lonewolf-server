@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.5.0 — Fase 17: configurazione hardening, doppio retry eliminato, durabilità persistenza (in corso, non ancora rilasciata)
+
+### Configurazione — validazione rigorosa e fail-fast (Fase 17)
+- CORRETTO il bug `Number(env) || default` su `AI_MAX_RETRIES`: il valore esplicito `0` veniva silenziosamente trasformato nel default 2. Ora `AI_MAX_RETRIES=0` -> una sola chiamata; parser puro fail-fast (solo interi 0–10; assente/vuota -> 2).
+- PRECEDENZA verificata con test comportamentali sui contatori HTTP reali: provider specifico > globale `AI_MAX_RETRIES` > default 2 (tabella completa in tests/aiProvider.test.js).
+- TUTTE le variabili numeriche passano da `strictInt()` (stessa politica: assente/vuota -> default, 0 esplicito riservato, range documentati, valore non valido -> avvio interrotto). Nessun fallback silenzioso.
+- `TRUST_PROXY=false` ora significa davvero disabilitato (prima la stringa "false" veniva passata a Express come subnet); numeri di hop convertiti in numero.
+- `MAX_PAYLOAD_BYTES` ora realmente applicato da `express.json` (prima configurazione morta: limit cablato a '100kb') e validato nel formato.
+- Nuova suite `tests/config.test.js` (47 check): parser puri + AVVIO REALE del processo e del server con configurazioni valide e non valide.
+
+### Reasoning Engine — doppio livello di retry eliminato (Fase 17)
+- Il ciclo esterno di `reason()` ripeteva `providerManager.chat()` (che ha già retry per provider + fallback su tutta la catena): peggior caso con default 2 fino a (2+1)×(2+1) = 9 chiamate HTTP per step. Ora il ciclo esterno ritenta SOLO quando il provider risponde ma il response validator invalida la risposta; un fallimento completo della catena passa direttamente al fallback deterministico.
+
+### Persistenza — fsync della directory (Fase 17)
+- Dopo il rename atomico, `stateStore` esegue il fsync della directory (best-effort e portabile: ignorato silenziosamente su piattaforme/filesystem non supportati), riducendo la finestra di perdita in caso di crash del SO o perdita di alimentazione. La garanzia di base (fsync file + rename atomico) è invariata.
+
 ## 2.4.0 — Fase 16.1: affidabilità provider AI, validazione risposte e retry hardening (in corso, non ancora rilasciata)
 
 ### Provider Manager — validazione rigorosa delle risposte

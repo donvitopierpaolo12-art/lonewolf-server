@@ -77,6 +77,26 @@ function writeAtomic(file, content) {
   fs.renameSync(tmp, file);
 }
 
+// FSYNC DELLA DIRECTORY (Fase 17, limitazione individuata in Fase 16): dopo il
+// rename atomico, il fsync della directory rende la rinomina stessa durevole
+// su filesystem POSIX, riducendo la perdita in caso di crash del SO o perdita
+// di alimentazione. BEST-EFFORT e PORTABILE: su piattaforme/filesystem che non
+// supportano fsync sulle directory l'errore viene ignorato senza blocchi (la
+// garanzia di base — fsync del file + rename atomico — resta invariata).
+function fsyncDir(dir) {
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY || 0);
+    const fd = fs.openSync(dir, flags);
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    // Non supportato (es. alcuni filesystem/macOS/Windows): nessun blocco.
+  }
+}
+
 function findAnchorInChain(anchor, registry) {
   if (!Array.isArray(registry)) return false;
   return registry.some((entry) => entry && entry.seq === anchor.seq && entry.hash === anchor.hash);
@@ -281,6 +301,7 @@ function save() {
   try {
     writeAtomic(statePath, JSON.stringify({ checksum, payload }));
     writeAtomic(anchorPath, JSON.stringify(anchor));
+    fsyncDir(config.persist.dir);
     lastSavedAt = new Date().toISOString();
     return true;
   } catch (err) {

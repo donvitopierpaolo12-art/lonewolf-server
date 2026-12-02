@@ -41,6 +41,7 @@ jobs:
           node tests/tools.test.js
           node tests/ai.test.js
           node tests/aiProvider.test.js
+          node tests/config.test.js
           node tests/security.test.js
           node tests/orchestrator.test.js
           node tests/governance.test.js

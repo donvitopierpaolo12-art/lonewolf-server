@@ -109,7 +109,12 @@ if (process.env[CHILD_FLAG] === '1') {
       case 'e500r0':
       case 'e500r1':
       case 'e500r2':
-      case 'e500abort': {
+      case 'e500abort':
+      case 'precA':
+      case 'precB':
+      case 'precC':
+      case 'precD':
+      case 'precE': {
         // Varianti con contatore dedicato per verificare il numero ESATTO di
         // richieste in ogni scenario di retry/annullamento.
         res.writeHead(500, { 'Content-Type': 'text/plain' });
@@ -174,22 +179,23 @@ if (process.env[CHILD_FLAG] === '1') {
     }
   });
 
-  function providerJson(name, scenario, extra = {}) {
-    // AI_PROVIDERS e' un JSON ARRAY di provider.
-    return JSON.stringify([
-      {
-        name,
-        type: 'openai-compatible',
-        baseUrl: `http://127.0.0.1:${mockPort}/mock/${scenario}`,
-        model: 'mock-model',
-        apiKeyEnv: 'LONEWOLF_MOCK_KEY',
-        timeoutMs: 400,
-        maxRetries: 0,
-        costPer1kInput: 0.5,
-        costPer1kOutput: 1,
-        ...extra
-      }
-    ]);
+  function providerJson(name, scenario, extra = {}, opts = {}) {
+    // AI_PROVIDERS e' un JSON ARRAY di provider. opts.omitRetries: true per
+    // NON impostare maxRetries a livello provider (test di precedenza).
+    const entry = {
+      name,
+      type: 'openai-compatible',
+      baseUrl: `http://127.0.0.1:${mockPort}/mock/${scenario}`,
+      model: 'mock-model',
+      apiKeyEnv: 'LONEWOLF_MOCK_KEY',
+      timeoutMs: 400,
+      maxRetries: 0,
+      costPer1kInput: 0.5,
+      costPer1kOutput: 1,
+      ...extra
+    };
+    if (opts.omitRetries) delete entry.maxRetries;
+    return JSON.stringify([entry]);
   }
 
   function runChild(env, abortMs = 0) {
@@ -452,6 +458,26 @@ if (process.env[CHILD_FLAG] === '1') {
       check(
         `maxRetries=${raw} -> avvio interrotto con errore chiaro (fail-fast)`,
         res.code !== 0 && /maxRetries non valido/.test(res.output)
+      );
+    }
+
+    console.log('--- PRECEDENZA maxRetries: PROVIDER > GLOBALE > DEFAULT (Fase 17) ---');
+    // Semantica: tentativi AGGIUNTIVI -> totale atteso = valore + 1.
+    const precedence = [
+      ['globale 0, provider assente -> 0 tent. agg. (1 richiesta)', { AI_MAX_RETRIES: '0' }, undefined, 'precA', 1],
+      ['globale 2, provider assente -> 2 tent. agg. (3 richieste)', { AI_MAX_RETRIES: '2' }, undefined, 'precB', 3],
+      ['globale 2, provider 0 -> 0 tent. agg. (1 richiesta)', { AI_MAX_RETRIES: '2' }, 0, 'precC', 1],
+      ['globale 0, provider 3 -> 3 tent. agg. (4 richieste)', { AI_MAX_RETRIES: '0' }, 3, 'precD', 4],
+      ['entrambi assenti -> default 2 (3 richieste)', {}, undefined, 'precE', 3]
+    ];
+    for (const [label, env, providerMax, scenario, expected] of precedence) {
+      const extra = providerMax === undefined ? {} : { maxRetries: providerMax };
+      const prov = providerJson(`prec-${scenario}`, scenario, extra, { omitRetries: providerMax === undefined });
+      const out = await runChild({ ...env, AI_PROVIDERS: prov, ...KEY });
+      check(
+        `${label}`,
+        (await counts(scenario)) === expected && out.result.ok === false,
+        `requests=${await counts(scenario)}`
       );
     }
 

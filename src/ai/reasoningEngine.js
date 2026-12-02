@@ -119,6 +119,12 @@ async function reason(input) {
         },
         ...context.get(sessionId).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
       ];
+      // DOPPIO RETRY ELIMINATO (Fase 17): providerManager.chat() gestisce GIA'
+      // retry per provider, backoff e fallback sull'intera catena. Il ciclo
+      // esterno NON ripete piu' chat() dopo un fallimento completo della
+      // catena (prima: fino a (maxRetries+1)^2 chiamate HTTP). Il ciclo esterno
+      // serve soltanto a ritentare quando il provider RISPONDE ma la risposta
+      // viene invalidata dal response validator (caso non coperto da chat()).
       for (let attempt = 0; attempt <= config.ai.maxRetries; attempt += 1) {
         started.attempts += 1;
         const call = await providerManager.chat(messages);
@@ -135,11 +141,15 @@ async function reason(input) {
             };
             break;
           }
+          // Risposta ricevuta ma non utilizzabile: unico caso con retry esterno.
           started.outcomes.push(`invalidata: ${check.problems.join('; ')}`);
-        } else {
-          started.outcomes.push(`provider non disponibile: ${call.reason}`);
+          if (attempt < config.ai.maxRetries) stats.retries += 1;
+          continue;
         }
-        if (attempt < config.ai.maxRetries) stats.retries += 1;
+        // chat() ha gia' esaurito retry e fallback interni: ritentare subito
+        // con la stessa catena e' inutile -> fallback deterministico.
+        started.outcomes.push(`provider non disponibile: ${call.reason}`);
+        break;
       }
       if (finalResult) {
         audit.steps.push(started);
