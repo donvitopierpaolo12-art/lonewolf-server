@@ -26,20 +26,23 @@ router.delete('/kill-switch', requireRole('admin'), (req, res) => {
   res.json({ success: true, killSwitch: snapshot });
 });
 
+// APPROVAZIONE: passa la richiesta a "approved" ma NON la consuma e NON esegue
+// il tool. L'esecuzione avviene solo al consumo da parte del richiedente.
 router.post('/confirmations/:id/confirm', requireRole('admin'), (req, res) => {
-  const verdict = tools.confirmations.confirm(req.params.id, req.identity);
+  const verdict = tools.confirmations.approve(req.params.id, req.identity);
   if (!verdict.ok) {
     return res.status(400).json({ success: false, error: verdict.reason });
   }
-  res.json({ success: true, confirmed: verdict });
+  res.json({ success: true, ...verdict });
 });
 
+// RIFIUTO ESPLICITO: pending -> rejected (solo admin, verificato anche nel servizio).
 router.post('/confirmations/:id/reject', requireRole('admin'), (req, res) => {
-  const removed = tools.confirmations.reject(req.params.id);
-  if (!removed) {
-    return res.status(404).json({ success: false, error: 'richiesta di conferma inesistente' });
+  const verdict = tools.confirmations.reject(req.params.id, req.identity);
+  if (!verdict.ok) {
+    return res.status(400).json({ success: false, error: verdict.reason });
   }
-  res.json({ success: true, rejected: true });
+  res.json({ success: true, ...verdict });
 });
 
 router.post('/:name/execute', requireRole('operator'), async (req, res) => {
@@ -57,7 +60,11 @@ router.post('/:name/execute', requireRole('operator'), async (req, res) => {
     return res.status(400).json({ success: false, error: schemaErrors.join('; ') });
   }
 
-  // Operazioni ad alto impatto: conferma umana obbligatoria prima dell'esecuzione.
+  // Operazioni ad alto impatto: macchina a stati delle conferme.
+  // 1. senza confirmationId -> crea la richiesta (pending) e NON esegue;
+  // 2. con confirmationId -> consuma l'autorizzazione (solo se "approved" da un
+  //    amministratore, con tool/parametri/richiedente identici) e poi esegue.
+  // Il consumo è atomico: la stessa autorizzazione non può essere usata due volte.
   if (tool.dangerLevel === 'high') {
     const confirmationId = req.body && typeof req.body.confirmationId === 'string' ? req.body.confirmationId : null;
     if (!confirmationId) {
@@ -68,7 +75,7 @@ router.post('/:name/execute', requireRole('operator'), async (req, res) => {
         ...pendingRequest
       });
     }
-    const verdict = tools.confirmations.confirm(confirmationId, req.identity);
+    const verdict = tools.confirmations.consume(confirmationId, { tool: name, args, identity: req.identity });
     if (!verdict.ok) {
       return res.status(403).json({ success: false, error: verdict.reason });
     }

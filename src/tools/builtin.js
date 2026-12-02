@@ -6,7 +6,7 @@ const ai = require('../ai');
 // TOOL BUILT-IN: strumenti reali, in sola lettura sullo stato del server (nessun accesso a fs o rete).
 // Un solo strumento ad alto impatto (maintenance.flag) per esercitare il flusso di conferma umana.
 
-const maintenance = { active: false, since: null, reason: null };
+const maintenance = { active: false, since: null, reason: null, message: null };
 
 function registerAll(registry) {
   registry.register({
@@ -68,6 +68,22 @@ function registerAll(registry) {
       maintenance.since = maintenance.active ? new Date().toISOString() : null;
       maintenance.reason = maintenance.active ? String(args.reason || 'non specificato') : null;
       return maintenance;
+    }
+  });
+
+  // Tool ad alto impatto riservato agli OPERATOR: serve a esercitare il flusso
+  // completo delle conferme (operator richiede -> admin approva -> operator
+  // esegue) senza richiedere un'identità admin per l'esecuzione finale.
+  registry.register({
+    name: 'maintenance.message',
+    version: '1.0.0',
+    description: 'Imposta il messaggio mostrato in manutenzione (operazione ad alto impatto)',
+    args: [{ name: 'message', type: 'string', required: true, maxLength: 200 }],
+    permissions: 'operator',
+    dangerLevel: 'high',
+    handler: (args) => {
+      maintenance.message = String(args.message);
+      return { message: maintenance.message, setAt: new Date().toISOString() };
     }
   });
 }

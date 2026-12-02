@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.0 — Fase 14 (in corso, non ancora rilasciata)
+
+### ToolPlus — Confirmation Flow (macchina a stati)
+- Macchina a stati esplicita per le conferme: `pending -> approved -> consumed`, rami terminali `rejected` ed `expired`; nessuna transizione inversa.
+- `approve()`/`confirm()` (solo admin, controllo a livello di servizio): `pending -> approved`, registra approvatore e data; NON consuma e NON esegue il tool.
+- Nuovo `consume()`: solo richieste `approved` non scadute, con verifica di tool, parametri e richiedente; claim atomico (una stessa autorizzazione non e utilizzabile due volte, nemmeno in concorrenza).
+- `reject()` (solo admin): `pending -> rejected`; rifiuti e approvazioni negate tracciati in audit (`approve_denied`, `reject_denied`).
+- Route aggiornate: `/confirmations/:id/confirm` approva senza eseguire; execute con `confirmationId` consuma l'autorizzazione (403 se non valida); execute senza `confirmationId` resta 409 `requiresConfirmation`.
+- Stati terminali rimossi dalle richieste attive e tracciati in cronologia (cap 50); persistenza delle richieste pending/approved con ripristino fail-safe (scadute -> expired).
+- Nuovo tool built-in `maintenance.message` (operator, dangerLevel high) per esercitare il flusso completo richiedente/approvatore.
+- Nuova suite E2E `tests/confirmations_e2e.test.js` (server dedicato): flusso valido, auto-approvazione bloccata, doppia esecuzione, parametri modificati, scadenza, concorrenza; aggiunta alla CI.
+
+### Configurazione — validazione rigorosa di AI_MAX_SESSIONS
+- `parseMaxSessions()`: accetta esclusivamente interi in [1, 10000], default 200; rifiuta negativi, zero, decimali, non numerici, notazione esponenziale e valori oltre il massimo.
+- Un valore non valido INTERROMPE l'avvio con errore descrittivo (fail-fast), senza fallback silenziosi.
+- Limite LRU letto dinamicamente nel context manager con minimo garantito a 1: l'eviction termina sempre (nessun ciclo infinito possibile).
+
+### Test
+- `tests/tools.test.js`: sezione conferme riscritta sulla macchina a stati (45 check totali).
+- `tests/ai.test.js`: test del validatore `AI_MAX_SESSIONS` (casi ammessi/rifiutati, interruzione avvio, LRU dinamico, event loop non bloccato; 53 check totali).
+- `tests/confirmations_e2e.test.js`: 26 check E2E su server dedicato.
+
 ## 2.0.0 — Fasi 6-11 (2026-12-02)
 
 ### Fase 6 — Professional Engineering & CI/CD

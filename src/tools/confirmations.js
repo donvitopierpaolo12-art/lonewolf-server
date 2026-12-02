@@ -2,109 +2,314 @@ const crypto = require('crypto');
 const config = require('../config');
 const persist = require('../persist/stateStore');
 
-// CONFERME UMANE: le operazioni a dangerLevel "high" richiedono una conferma esplicita
-// di un amministratore prima dell'esecuzione. La conferma scade dopo confirmationTtlMs.
-const pending = new Map(); // id -> { tool, args, identity, createdAt, consumed }
-const history = [];
+// CONFERME UMANE — MACCHINA A STATI ESPLICITA (Fase 14).
+// Stati: pending -> approved -> consumed; rami terminali: rejected, expired.
+//
+//   pending  : richiesta creata da un'identità (di solito operator), in attesa.
+//   approved : approvata da un amministratore, autorizzazione NON ancora usata.
+//   consumed : autorizzazione utilizzata con successo (una sola volta).
+//   rejected : rifiutata esplicitamente da un amministratore.
+//   expired  : scaduta prima dell'approvazione o dell'uso.
+//
+// Transizioni consentite (nessuna transizione inversa):
+//   pending -> approved | rejected | expired
+//   approved -> consumed | expired
+//
+// Separazione delle responsabilità:
+//   request() : crea la richiesta (id non prevedibile), NON autorizza nulla.
+//   approve()/confirm() : SOLO un amministratore approva; NON consuma, NON esegue.
+//   consume() : usa l'autorizzazione una sola volta, atomicamente, verificando
+//               che tool, argomenti e richiedente corrispondano alla richiesta.
 
+const pending = new Map(); // id -> entry (stati pending/approved)
+const history = []; // audit delle transizioni (cap 50)
+
+function now() {
+  return new Date();
+}
+
+function pushHistory(entry) {
+  history.unshift(entry);
+  if (history.length > 50) history.pop();
+}
+
+function isValidIdentity(identity) {
+  return Boolean(identity) && typeof identity === 'object' && typeof identity.id === 'string' && identity.id.length > 0;
+}
+
+function isAdmin(identity) {
+  return isValidIdentity(identity) && identity.role === 'admin';
+}
+
+// A. request(): crea la richiesta in stato pending. Non autorizza l'esecuzione.
 function request(tool, args, identity) {
-  const id = crypto.randomUUID();
+  const id = crypto.randomUUID(); // identificativo non prevedibile
   pending.set(id, {
+    id,
     tool: String(tool),
     args: args || {},
-    identity: identity ? identity.id : 'anonimo',
-    createdAt: new Date().toISOString(),
+    requester: isValidIdentity(identity) ? String(identity.id).slice(0, 50) : 'anonimo',
+    state: 'pending',
+    createdAt: now().toISOString(),
     expiresAt: new Date(Date.now() + config.tools.confirmationTtlMs).toISOString(),
-    consumed: false
+    approvedBy: null,
+    approvedAt: null,
+    consumedAt: null
   });
-  history.unshift({ ts: new Date().toISOString(), type: 'requested', id, tool });
-  if (history.length > 50) history.pop();
+  pushHistory({
+    ts: now().toISOString(),
+    type: 'requested',
+    id,
+    tool: String(tool),
+    by: isValidIdentity(identity) ? String(identity.id).slice(0, 50) : 'anonimo'
+  });
   persist.saveSoon();
   return {
     confirmationId: id,
+    state: 'pending',
     expiresAt: pending.get(id).expiresAt,
-    message: 'operazione ad alto impatto: richiede conferma umana esplicita di un amministratore'
+    message:
+      'operazione ad alto impatto: richiede approvazione esplicita di un amministratore prima dell\u2019esecuzione'
   };
 }
 
-function confirm(id, identity) {
-  // Controllo DI SERVIZIO (non solo HTTP): solo un'identità con ruolo "admin"
-  // può approvare una conferma. Fail-closed: identità mancante, non-oggetto o
-  // priva di ruolo vengono rifiutate. Il controllo precede l'esistenza della
-  // richiesta, così a un non-admin non viene rivelato nemmeno se l'id esiste.
-  const role = identity && typeof identity === 'object' ? identity.role : null;
-  if (role !== 'admin') {
-    history.unshift({
-      ts: new Date().toISOString(),
-      type: 'confirm_denied',
+function transitionToTerminal(id, entry, state, extra = {}) {
+  entry.state = state;
+  pending.delete(id);
+  pushHistory({ ts: now().toISOString(), type: state, id, tool: entry.tool, ...extra });
+  persist.saveSoon();
+}
+
+function isExpired(entry) {
+  return Date.parse(entry.expiresAt) < Date.now();
+}
+
+// B. approve() (alias confirm): richiede identità admin; pending -> approved.
+// NON consuma la richiesta e NON esegue il tool.
+function approve(id, identity) {
+  // Controllo DI SERVIZIO (non solo HTTP): solo un'amministratore può approvare.
+  // Fail-closed e prima della verifica di esistenza, per non rivelare nulla a chi
+  // non è autorizzato.
+  if (!isAdmin(identity)) {
+    pushHistory({
+      ts: now().toISOString(),
+      type: 'approve_denied',
       id: String(id || ''),
       by: identity && identity.id ? String(identity.id).slice(0, 50) : 'anonimo'
     });
-    if (history.length > 50) history.pop();
     persist.saveSoon();
     return { ok: false, reason: 'approvazione consentita solo a un amministratore' };
   }
-  const entry = pending.get(String(id));
+  const key = String(id);
+  const entry = pending.get(key);
   if (!entry) return { ok: false, reason: 'richiesta di conferma inesistente' };
-  if (entry.consumed) return { ok: false, reason: 'richiesta già consumata' };
-  if (Date.parse(entry.expiresAt) < Date.now()) {
-    pending.delete(String(id));
+  if (entry.state !== 'pending') {
+    return {
+      ok: false,
+      reason: `richiesta in stato "${entry.state}": solo una richiesta "pending" può essere approvata`
+    };
+  }
+  if (isExpired(entry)) {
+    transitionToTerminal(key, entry, 'expired', { by: identity.id });
     return { ok: false, reason: 'richiesta di conferma scaduta' };
   }
-  entry.consumed = true;
-  history.unshift({
-    ts: new Date().toISOString(),
-    type: 'confirmed',
-    id: String(id),
-    tool: entry.tool,
-    by: identity ? identity.id : 'anonimo'
-  });
-  if (history.length > 50) history.pop();
+  entry.state = 'approved';
+  entry.approvedBy = String(identity.id).slice(0, 50);
+  entry.approvedAt = now().toISOString();
+  pushHistory({ ts: entry.approvedAt, type: 'approved', id: key, tool: entry.tool, by: entry.approvedBy });
   persist.saveSoon();
-  return { ok: true, tool: entry.tool, args: entry.args, requestedBy: entry.identity };
+  return {
+    ok: true,
+    state: 'approved',
+    confirmationId: key,
+    tool: entry.tool,
+    approvedAt: entry.approvedAt,
+    expiresAt: entry.expiresAt,
+    message: 'richiesta approvata: l\u2019esecuzione avverrà al prossimo consumo da parte del richiedente'
+  };
 }
 
-function reject(id) {
-  const entry = pending.get(String(id));
-  if (!entry) return false;
-  pending.delete(String(id));
-  history.unshift({ ts: new Date().toISOString(), type: 'rejected', id: String(id), tool: entry.tool });
-  if (history.length > 50) history.pop();
+// C. consume(): usa l'autorizzazione UNA SOLA VOLTA, atomicamente.
+// Accetta solo richieste "approved" non scadute, con tool, argomenti e
+// richiedente identici alla richiesta originale. Il cambio di stato avviene in
+// modo sincrono (single-threaded, nessun await tra verifica e mutazione): due
+// consumi concorrenti non possono entrambi superare la verifica.
+function consume(id, { tool, args, identity } = {}) {
+  const key = String(id);
+  const entry = pending.get(key);
+  if (!entry) return { ok: false, reason: 'richiesta di conferma inesistente o già utilizzata' };
+  if (entry.state !== 'approved') {
+    // pending: non ancora approvata; consumed/rejected/expired: non riutilizzabile.
+    return {
+      ok: false,
+      reason:
+        entry.state === 'pending'
+          ? 'richiesta di conferma non ancora approvata'
+          : `richiesta in stato "${entry.state}": non riutilizzabile`
+    };
+  }
+  if (isExpired(entry)) {
+    transitionToTerminal(key, entry, 'expired', {
+      by: isValidIdentity(identity) ? String(identity.id).slice(0, 50) : 'anonimo'
+    });
+    return { ok: false, reason: 'richiesta di conferma scaduta' };
+  }
+  if (String(tool) !== entry.tool) {
+    return { ok: false, reason: 'tool non corrispondente alla richiesta approvata' };
+  }
+  const requester = isValidIdentity(identity) ? String(identity.id).slice(0, 50) : 'anonimo';
+  if (requester !== entry.requester) {
+    return { ok: false, reason: 'richiedente non corrispondente alla richiesta approvata' };
+  }
+  if (JSON.stringify(args || {}) !== JSON.stringify(entry.args || {})) {
+    return { ok: false, reason: 'parametri non corrispondenti alla richiesta approvata' };
+  }
+  // Claim atomico: stato -> consumed PRIMA di restituire il controllo. Eventuale
+  // fallimento del tool dopo il claim non riapre l'autorizzazione (fail-safe).
+  entry.state = 'consumed';
+  entry.consumedAt = now().toISOString();
+  pending.delete(key);
+  pushHistory({
+    ts: entry.consumedAt,
+    type: 'consumed',
+    id: key,
+    tool: entry.tool,
+    by: requester,
+    approvedBy: entry.approvedBy
+  });
   persist.saveSoon();
-  return true;
+  return {
+    ok: true,
+    state: 'consumed',
+    tool: entry.tool,
+    args: entry.args,
+    approvedBy: entry.approvedBy,
+    consumedAt: entry.consumedAt
+  };
+}
+
+// Rifiuto esplicito: richiede admin; pending -> rejected.
+function reject(id, identity) {
+  if (!isAdmin(identity)) {
+    pushHistory({
+      ts: now().toISOString(),
+      type: 'reject_denied',
+      id: String(id || ''),
+      by: identity && identity.id ? String(identity.id).slice(0, 50) : 'anonimo'
+    });
+    persist.saveSoon();
+    return { ok: false, reason: 'rifiuto consentito solo a un amministratore' };
+  }
+  const key = String(id);
+  const entry = pending.get(key);
+  if (!entry) return { ok: false, reason: 'richiesta di conferma inesistente' };
+  if (entry.state !== 'pending') {
+    return {
+      ok: false,
+      reason: `richiesta in stato "${entry.state}": solo una richiesta "pending" può essere rifiutata`
+    };
+  }
+  transitionToTerminal(key, entry, 'rejected', { by: identity.id });
+  return { ok: true, state: 'rejected' };
 }
 
 function list() {
-  const now = Date.now();
+  const out = [];
   for (const [id, entry] of pending) {
-    if (Date.parse(entry.expiresAt) < now) pending.delete(id);
+    if (entry.state === 'pending' && isExpired(entry)) {
+      transitionToTerminal(id, entry, 'expired', { by: 'sistema' });
+      continue;
+    }
+    out.push({
+      id,
+      state: entry.state,
+      tool: entry.tool,
+      requestedBy: entry.requester,
+      approvedBy: entry.approvedBy,
+      createdAt: entry.createdAt,
+      approvedAt: entry.approvedAt,
+      expiresAt: entry.expiresAt
+    });
   }
-  return [...pending.entries()].map(([id, entry]) => ({
-    id,
-    tool: entry.tool,
-    requestedBy: entry.identity,
-    createdAt: entry.createdAt,
-    expiresAt: entry.expiresAt,
-    consumed: entry.consumed
-  }));
+  return out;
+}
+
+function getState(id) {
+  const entry = pending.get(String(id));
+  return entry ? entry.state : null;
 }
 
 function snapshot() {
-  return { pending: list().length, history: history.slice(0, 15), ttlMs: config.tools.confirmationTtlMs };
+  const states = { pending: 0, approved: 0 };
+  for (const entry of pending.values()) {
+    if (states[entry.state] !== undefined) states[entry.state] += 1;
+  }
+  return { states, history: history.slice(0, 15), ttlMs: config.tools.confirmationTtlMs };
 }
 
 function collect() {
-  return { history: history.slice(0, 50) };
+  // Persistenza: solo richieste ancora utilizzabili (pending/approved), con stato.
+  const live = [];
+  for (const entry of pending.values()) {
+    if (entry.state === 'pending' || entry.state === 'approved') {
+      live.push({
+        id: entry.id,
+        tool: entry.tool,
+        args: entry.args,
+        requester: entry.requester,
+        state: entry.state,
+        createdAt: entry.createdAt,
+        expiresAt: entry.expiresAt,
+        approvedBy: entry.approvedBy,
+        approvedAt: entry.approvedAt
+      });
+    }
+  }
+  return { history: history.slice(0, 50), pending: live };
 }
+
+const VALID_STATES = new Set(['pending', 'approved']);
 
 function restore(data) {
   if (!data || !Array.isArray(data.history)) return;
   for (const item of data.history) {
     if (item && typeof item.ts === 'string' && history.length < 50) history.push(item);
   }
+  if (Array.isArray(data.pending)) {
+    for (const item of data.pending) {
+      if (
+        item &&
+        typeof item.id === 'string' &&
+        typeof item.tool === 'string' &&
+        VALID_STATES.has(item.state) &&
+        !pending.has(item.id) &&
+        pending.size < 500
+      ) {
+        pending.set(item.id, {
+          id: item.id,
+          tool: item.tool,
+          args: item.args && typeof item.args === 'object' ? item.args : {},
+          requester: typeof item.requester === 'string' ? item.requester : 'anonimo',
+          state: item.state,
+          createdAt: typeof item.createdAt === 'string' ? item.createdAt : now().toISOString(),
+          expiresAt:
+            typeof item.expiresAt === 'string'
+              ? item.expiresAt
+              : new Date(Date.now() + config.tools.confirmationTtlMs).toISOString(),
+          approvedBy: typeof item.approvedBy === 'string' ? item.approvedBy : null,
+          approvedAt: typeof item.approvedAt === 'string' ? item.approvedAt : null,
+          consumedAt: null
+        });
+      }
+    }
+    // Le richieste già scadute al momento del ripristino passano a expired.
+    for (const [id, entry] of pending) {
+      if (isExpired(entry)) transitionToTerminal(id, entry, 'expired', { by: 'sistema (ripristo)' });
+    }
+  }
 }
 
 persist.registerCollector('toolConfirmations', collect);
 persist.registerValidator('toolConfirmations', (data) => Boolean(data && Array.isArray(data.history)));
 
-module.exports = { request, confirm, reject, list, snapshot, collect, restore };
+module.exports = { request, approve, confirm: approve, consume, reject, list, getState, snapshot, collect, restore };

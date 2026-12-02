@@ -12,7 +12,10 @@
 | Escalation di privilegi | RBAC viewer < operator < admin su ogni endpoint mutante |
 | Prompt injection | Sanitizzazione input + validazione output (pattern, dimensioni, control chars) |
 | Agenti fuori controllo | Protocollo whitelistato, permessi minimi, nessuna esecuzione comandi |
-| Tool pericolosi | dangerLevel + conferma umana obbligatoria + kill switch globale |
+| Tool pericolosi | dangerLevel + conferma umana obbligatoria (macchina a stati) + kill switch globale |
+| Auto-approvazione delle conferme | Controllo ruolo admin nel livello di servizio `approve()`/`reject()` (fail-closed, prima della verifica di esistenza); approvazione e consumo separati; il richiedente non puo auto-approvare le proprie operazioni |
+| Riutilizzo di un'autorizzazione | Stati `pending -> approved -> consumed` senza transizioni inverse; consumo atomico con verifica di tool, parametri e richiedente; doppio consumo e consumi concorrenti rifiutati |
+| Manipolazione della configurazione | `AI_MAX_SESSIONS` validata in modo rigoroso all'avvio (intero in [1, 10000], default 200): un valore non valido interrompe l'avvio con errore chiaro, nessun fallback silenzioso |
 | Tamper dei log | Catena SHA-256 + ancora esterna su file separato + verifica al load |
 | Segreti | Solo variabili d'ambiente; mai nel codice, mai nei log, mai nelle risposte |
 | Header | Helmet CSP, nosniff, x-powered-by rimosso |

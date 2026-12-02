@@ -107,7 +107,7 @@ async function main() {
   const unknown = await runner.execute('test.inesistente', {}, { role: 'viewer', id: 't10' });
   check('tool inesistente -> not_found', unknown.ok === false && unknown.outcome === 'not_found');
 
-  console.log('--- CONFERME UMANE ---');
+  console.log('--- CONFERME UMANE (MACCHINA A STATI, FASE 14) ---');
   registry.register({
     name: 'test.dangerous',
     description: 'tool ad alto impatto per testare conferme',
@@ -116,45 +116,178 @@ async function main() {
     dangerLevel: 'high',
     handler: (args) => ({ done: args.action })
   });
-  const request = confirmations.request('test.dangerous', { action: 'x' }, { id: 'admin-1' });
-  check('richiesta conferma emessa con id', Boolean(request.confirmationId) && Boolean(request.expiresAt));
-  const verdict = confirmations.confirm(request.confirmationId, { id: 'admin-2', role: 'admin' });
-  check('conferma admin valida', verdict.ok === true && verdict.tool === 'test.dangerous');
-  const doubleUse = confirmations.confirm(request.confirmationId, { id: 'admin-2', role: 'admin' });
-  check('conferma non riutilizzabile', doubleUse.ok === false);
 
-  const missingConfirm = confirmations.confirm('id-inesistente', { id: 'admin-1', role: 'admin' });
-  check('conferma inesistente rifiutata', missingConfirm.ok === false);
+  // A. request(): crea la richiesta in stato pending, NON autorizza nulla.
+  const request = confirmations.request('test.dangerous', { action: 'x' }, { id: 'op-1', role: 'operator' });
+  check(
+    'richiesta creata in stato pending',
+    Boolean(request.confirmationId) && request.state === 'pending' && Boolean(request.expiresAt)
+  );
+  check(
+    'consume su richiesta pending rifiutato',
+    confirmations.consume(request.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'x' },
+      identity: { id: 'op-1', role: 'operator' }
+    }).ok === false
+  );
 
-  // Il controllo di ruolo è a LIVELLO DI SERVIZIO: un operator non può
-  // auto-approvare le proprie operazioni nemmeno chiamando il servizio diretto.
-  const operatorReq = confirmations.request('test.dangerous', { action: 'y' }, { id: 'op-1', role: 'operator' });
-  const operatorVerdict = confirmations.confirm(operatorReq.confirmationId, { id: 'op-1', role: 'operator' });
-  check('operator rifiutato (auto-approvazione bloccata)', operatorVerdict.ok === false);
-  const viewerVerdict = confirmations.confirm(operatorReq.confirmationId, { id: 'vw-1', role: 'viewer' });
-  check('viewer rifiutato', viewerVerdict.ok === false);
-  const noIdentityVerdict = confirmations.confirm(operatorReq.confirmationId);
-  check('identità mancante rifiutata (fail-closed)', noIdentityVerdict.ok === false);
-  const badIdentityVerdict = confirmations.confirm(operatorReq.confirmationId, { id: 'x' });
-  check('identità priva di ruolo rifiutata', badIdentityVerdict.ok === false);
+  // B. approve(): controllo di ruolo a LIVELLO DI SERVIZIO — solo un admin
+  // può approvare, nemmeno chiamando il servizio direttamente.
+  check(
+    'operator rifiutato (auto-approvazione bloccata)',
+    confirmations.approve(request.confirmationId, { id: 'op-1', role: 'operator' }).ok === false
+  );
+  check('viewer rifiutato', confirmations.approve(request.confirmationId, { id: 'vw-1', role: 'viewer' }).ok === false);
+  check('identità mancante rifiutata (fail-closed)', confirmations.approve(request.confirmationId).ok === false);
+  check('identità priva di ruolo rifiutata', confirmations.approve(request.confirmationId, { id: 'x' }).ok === false);
+  check(
+    'conferma inesistente rifiutata',
+    confirmations.approve('id-inesistente', { id: 'admin-2', role: 'admin' }).ok === false
+  );
   check(
     'rifiuti di approvazione tracciati in audit conferme',
-    confirmations.snapshot().history.some((h) => h.type === 'confirm_denied' && h.id === operatorReq.confirmationId)
+    confirmations.snapshot().history.some((h) => h.type === 'approve_denied' && h.id === request.confirmationId)
   );
-  // Dopo i rifiuti, l'amministratore può ancora approvare la stessa richiesta:
-  // la richiesta e l'approvazione restano concetti separati.
-  const adminAfterDenied = confirmations.confirm(operatorReq.confirmationId, { id: 'admin-2', role: 'admin' });
-  check('admin può approvare dopo rifiuti a non-admin', adminAfterDenied.ok === true);
 
-  // Conferma scaduta: TTL negativo -> la richiesta nasce già scaduta
-  // (TTL 0 non basterebbe: expiresAt coinciderebbe col millisecondo corrente).
+  // Dopo i rifiuti la richiesta resta pending: l'admin può ancora approvarla.
+  // L'approvazione NON consuma e NON esegue nulla.
+  const verdict = confirmations.approve(request.confirmationId, { id: 'admin-2', role: 'admin' });
+  check(
+    'admin approva -> approved senza consumare',
+    verdict.ok === true && verdict.state === 'approved' && confirmations.getState(request.confirmationId) === 'approved'
+  );
+  check(
+    'ri-approvazione di una richiesta approved rifiutata',
+    confirmations.approve(request.confirmationId, { id: 'admin-2', role: 'admin' }).ok === false
+  );
+
+  // C. consume(): solo il richiedente originale, stesso tool, stessi parametri.
+  check(
+    'consume da richiedente diverso rifiutato',
+    confirmations.consume(request.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'x' },
+      identity: { id: 'altro-utente', role: 'operator' }
+    }).ok === false
+  );
+  check(
+    'consume con tool diverso rifiutato',
+    confirmations.consume(request.confirmationId, {
+      tool: 'test.altro',
+      args: { action: 'x' },
+      identity: { id: 'op-1', role: 'operator' }
+    }).ok === false
+  );
+  check(
+    'consume con parametri modificati rifiutato',
+    confirmations.consume(request.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'MODIFICATO' },
+      identity: { id: 'op-1', role: 'operator' }
+    }).ok === false
+  );
+  check(
+    'richiesta ancora approved dopo i consumi rifiutati',
+    confirmations.getState(request.confirmationId) === 'approved'
+  );
+
+  const consumed = confirmations.consume(request.confirmationId, {
+    tool: 'test.dangerous',
+    args: { action: 'x' },
+    identity: { id: 'op-1', role: 'operator' }
+  });
+  check('consume dal richiedente originale riuscito', consumed.ok === true && consumed.state === 'consumed');
+  check(
+    'doppio consumo rifiutato',
+    confirmations.consume(request.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'x' },
+      identity: { id: 'op-1', role: 'operator' }
+    }).ok === false
+  );
+  check('stato dopo consumo rimosso dalle richieste attive', confirmations.getState(request.confirmationId) === null);
+
+  // D. reject(): solo admin; pending -> rejected; più approvabile né eseguibile.
+  const rejReq = confirmations.request('test.dangerous', { action: 'r' }, { id: 'op-2', role: 'operator' });
+  check(
+    'reject da operator rifiutato',
+    confirmations.reject(rejReq.confirmationId, { id: 'op-2', role: 'operator' }).ok === false
+  );
+  const rejVerdict = confirmations.reject(rejReq.confirmationId, { id: 'admin-2', role: 'admin' });
+  check('reject admin -> rejected', rejVerdict.ok === true && confirmations.getState(rejReq.confirmationId) === null);
+  check(
+    'consume su richiesta rifiutata bloccato',
+    confirmations.consume(rejReq.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'r' },
+      identity: { id: 'op-2', role: 'operator' }
+    }).ok === false
+  );
+  check(
+    'approve su richiesta rifiutata bloccato',
+    confirmations.approve(rejReq.confirmationId, { id: 'admin-2', role: 'admin' }).ok === false
+  );
+
+  // E. Scadenza. (TTL 0 non basterebbe: expiresAt coinciderebbe col
+  // millisecondo corrente, quindi si usa un TTL negativo.)
   const config = require('../src/config');
   const originalTtl = config.tools.confirmationTtlMs;
   config.tools.confirmationTtlMs = -1;
-  const expiredReq = confirmations.request('test.dangerous', { action: 'z' }, { id: 'admin-1', role: 'admin' });
+  const expiredReq = confirmations.request('test.dangerous', { action: 'z' }, { id: 'op-1', role: 'operator' });
   config.tools.confirmationTtlMs = originalTtl;
-  const expiredVerdict = confirmations.confirm(expiredReq.confirmationId, { id: 'admin-2', role: 'admin' });
-  check('conferma scaduta rifiutata', expiredVerdict.ok === false && /scaduta/.test(expiredVerdict.reason));
+  const expiredApprove = confirmations.approve(expiredReq.confirmationId, { id: 'admin-2', role: 'admin' });
+  check(
+    'approvazione di richiesta scaduta rifiutata',
+    expiredApprove.ok === false && /scaduta/.test(expiredApprove.reason)
+  );
+  check(
+    'consume di richiesta mai approvata bloccato',
+    confirmations.consume(expiredReq.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'z' },
+      identity: { id: 'op-1', role: 'operator' }
+    }).ok === false
+  );
+
+  // E2. approved -> expired: approvata ma consumata dopo la scadenza.
+  const lateReq = confirmations.request('test.dangerous', { action: 'e' }, { id: 'op-1', role: 'operator' });
+  check(
+    'richiesta late approvata',
+    confirmations.approve(lateReq.confirmationId, { id: 'admin-2', role: 'admin' }).ok === true
+  );
+  const realNow = Date.now;
+  Date.now = () => realNow() + 10 * 60 * 1000; // 10 minuti nel futuro: la richiesta risulta scaduta
+  const lateConsume = confirmations.consume(lateReq.confirmationId, {
+    tool: 'test.dangerous',
+    args: { action: 'e' },
+    identity: { id: 'op-1', role: 'operator' }
+  });
+  Date.now = realNow;
+  check(
+    'consume di richiesta approvata ma scaduta rifiutato',
+    lateConsume.ok === false && /scaduta/.test(lateConsume.reason)
+  );
+
+  // F. ATOMICITÀ: due consumi della stessa autorizzazione non possono
+  // entrambi riuscire (claim sincrono, single-threaded).
+  const concReq = confirmations.request('test.dangerous', { action: 'c' }, { id: 'op-1', role: 'operator' });
+  check(
+    'richiesta concorrenza approvata',
+    confirmations.approve(concReq.confirmationId, { id: 'admin-2', role: 'admin' }).ok === true
+  );
+  const consumeOp = () =>
+    confirmations.consume(concReq.confirmationId, {
+      tool: 'test.dangerous',
+      args: { action: 'c' },
+      identity: { id: 'op-1', role: 'operator' }
+    });
+  const concResults = [consumeOp(), consumeOp()];
+  check('consumi concorrenti: esattamente uno riuscito', concResults.filter((r) => r.ok === true).length === 1);
+  check(
+    'audit conferme registra il consumo',
+    confirmations.snapshot().history.some((h) => h.type === 'consumed' && h.id === concReq.confirmationId)
+  );
 
   console.log('--- AUDIT ---');
   const audit = registry.auditTail(30);

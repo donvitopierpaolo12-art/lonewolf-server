@@ -52,6 +52,9 @@ jobs:
           ADMIN_TOKEN=lw-admin-TEST node tests/agents.test.js
           kill $SERVER_PID || true
 
+      - name: Test E2E conferme ToolPlus (server autonomi, scenari A-F)
+        run: node tests/confirmations_e2e.test.js
+
       - name: Test persistenza e recovery (server autonomi)
         run: |
           node tests/restart.test.js
