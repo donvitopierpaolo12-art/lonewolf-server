@@ -28,6 +28,7 @@ let prevHash = '0'.repeat(64);
 let recentEvents = [];
 let repeatedSources = new Map();
 let findings = [];
+let burstEpisodeOpen = false;
 let unsubscribe = null;
 let digestTimer = null;
 
@@ -36,7 +37,6 @@ function appendLog(type, detail) {
     status.lockedAppendsRejected = (status.lockedAppendsRejected || 0) + 1;
     return;
   }
-  const now = Date.now();
   const seq = 1 + (registry[0] ? registry[0].seq : 0);
   const entry = {
     seq,
@@ -45,7 +45,8 @@ function appendLog(type, detail) {
     detail,
     prevHash
   };
-  entry.hash = crypto.createHash('sha256')
+  entry.hash = crypto
+    .createHash('sha256')
     .update(`${entry.seq}|${entry.ts}|${entry.type}|${entry.detail}|${entry.prevHash}`)
     .digest('hex');
   registry.unshift(entry);
@@ -60,10 +61,18 @@ function chainValid(list) {
   let hash = oldest && typeof oldest.prevHash === 'string' ? oldest.prevHash : '0'.repeat(64);
   for (let i = list.length - 1; i >= 0; i--) {
     const entry = list[i];
-    if (!entry || typeof entry.seq !== 'number' || typeof entry.ts !== 'string'
-      || typeof entry.type !== 'string' || typeof entry.detail !== 'string'
-      || typeof entry.prevHash !== 'string' || typeof entry.hash !== 'string') return false;
-    const expected = crypto.createHash('sha256')
+    if (
+      !entry ||
+      typeof entry.seq !== 'number' ||
+      typeof entry.ts !== 'string' ||
+      typeof entry.type !== 'string' ||
+      typeof entry.detail !== 'string' ||
+      typeof entry.prevHash !== 'string' ||
+      typeof entry.hash !== 'string'
+    )
+      return false;
+    const expected = crypto
+      .createHash('sha256')
       .update(`${entry.seq}|${entry.ts}|${entry.type}|${entry.detail}|${entry.prevHash}`)
       .digest('hex');
     if (entry.hash !== expected || entry.prevHash !== hash) return false;
@@ -123,8 +132,19 @@ function onSecurityEvent(event) {
       }
     }
 
-    if (windowEvents.length >= config.agents.burstThreshold) {
-      finding('CRITICO', 'burst_anomalo', `${windowEvents.length} eventi di sicurezza in ${config.agents.guardWindowMs / 1000}s`);
+    // Il finding di burst viene emesso una sola volta per episodio: emetterlo a ogni
+    // evento oltre soglia allagherebbe il registro dei findings (cap 20) ed espellerebbe
+    // i findings precedenti (es. tentativi_ripetuti) prima che siano consultabili.
+    const inBurst = windowEvents.length >= config.agents.burstThreshold;
+    if (inBurst && !burstEpisodeOpen) {
+      burstEpisodeOpen = true;
+      finding(
+        'CRITICO',
+        'burst_anomalo',
+        `${windowEvents.length} eventi di sicurezza in ${config.agents.guardWindowMs / 1000}s`
+      );
+    } else if (!inBurst) {
+      burstEpisodeOpen = false;
     }
 
     setActivity(`analisi eventi di sicurezza (${status.eventsAnalyzed} totali)`);
@@ -164,7 +184,12 @@ function onIntegrityRequest() {
   setActivity('verifica integrità registro richiesta da CORE');
   const valid = verify() && anchoredOk() && !locked;
   status.integrity = valid ? 'verificata' : 'COMPROMESSA';
-  appendLog('integrity_check', valid ? 'catena hash verificata e ancora esterna congruente' : 'registro NON congruente: catena o ancora esterna non valida');
+  appendLog(
+    'integrity_check',
+    valid
+      ? 'catena hash verificata e ancora esterna congruente'
+      : 'registro NON congruente: catena o ancora esterna non valida'
+  );
   protocol.send('guard', 'core', 'integrity_result', {
     valid,
     registrySize: registry.length,
@@ -283,4 +308,16 @@ function restore(data, verdict) {
   return true;
 }
 
-module.exports = { start, stop, snapshot, verify, anchoredOk, chainValid, registryTail, appendLog, collect, restore, status };
+module.exports = {
+  start,
+  stop,
+  snapshot,
+  verify,
+  anchoredOk,
+  chainValid,
+  registryTail,
+  appendLog,
+  collect,
+  restore,
+  status
+};

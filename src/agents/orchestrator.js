@@ -64,7 +64,8 @@ function onTaskResult(payload) {
 // Verifica reciproca: un risultato è accettato se ben formato e coerente; l'analista
 // rileva incoerenze macroscopiche (risultato vuoto quando c'è input, confidence bassa).
 function verifyResult(agent, payload, inputLength) {
-  if (!payload || payload.ok !== true) return { verified: false, reason: (payload && payload.error) || 'agente ha fallito' };
+  if (!payload || payload.ok !== true)
+    return { verified: false, reason: (payload && payload.error) || 'agente ha fallito' };
   const result = payload.result;
   if (result === undefined || result === null) return { verified: false, reason: 'risultato assente' };
   const serialized = JSON.stringify(result);
@@ -86,7 +87,9 @@ function dispatchStep(taskId, agent, input, description, inputLength) {
       record(taskId, agent, false, `timeout dopo ${cfg.stepTimeoutMs}ms`);
       resolve({ agent, ok: false, error: `timeout del passo (${cfg.stepTimeoutMs}ms)` });
     }, cfg.stepTimeoutMs);
-    timeout.unref();
+    // Nessun unref(): mentre un passo è in volo questi timer sono il meccanismo di
+    // esecuzione attiva e devono tenere vivo l'event loop (un unref() fa terminare
+    // con codice 0 un processo standalone con la Promise ancora pendente).
 
     const poll = setInterval(() => {
       const entry = activeTasks.get(taskId);
@@ -111,7 +114,6 @@ function dispatchStep(taskId, agent, input, description, inputLength) {
         }
       }
     }, 50);
-    poll.unref();
 
     const sent = protocol.send('core', agent, 'task_assign', { taskId, input, description });
     stats.stepsDispatched += 1;
@@ -155,12 +157,19 @@ async function run(description) {
     // 4) verifica affidabilità se ci sono affermazioni
     let research = null;
     if (/fonte|affidab|verifica|claim|notizia|informaz/i.test(input)) {
-      research = await dispatchStep(taskId, 'researcher', input, `verifica fonti: ${input.slice(0, 100)}`, input.length);
+      research = await dispatchStep(
+        taskId,
+        'researcher',
+        input,
+        `verifica fonti: ${input.slice(0, 100)}`,
+        input.length
+      );
     }
 
     const steps = [plan, analysis, devReview, research].filter(Boolean);
     const ok = steps.every((step) => step.ok);
-    if (ok) stats.tasksCompleted += 1; else stats.tasksFailed += 1;
+    if (ok) stats.tasksCompleted += 1;
+    else stats.tasksFailed += 1;
 
     return {
       ok,
@@ -197,7 +206,11 @@ function snapshot() {
     online: Boolean(stats.startedAt),
     stats: { ...stats },
     specialists: Object.values(specialists).map((s) => s.snapshot()),
-    activeTasks: [...activeTasks.entries()].map(([id, t]) => ({ id, description: t.description.slice(0, 80), received: t.received.length })),
+    activeTasks: [...activeTasks.entries()].map(([id, t]) => ({
+      id,
+      description: t.description.slice(0, 80),
+      received: t.received.length
+    })),
     history: history.slice(0, 15),
     limits: { stepTimeoutMs: cfg.stepTimeoutMs, maxSteps: cfg.maxSteps, maxRetries: cfg.maxRetries }
   };
@@ -209,7 +222,14 @@ function collect() {
 
 function restore(data) {
   if (!data || typeof data.stats !== 'object') return;
-  for (const key of ['tasksTotal', 'tasksCompleted', 'tasksFailed', 'stepsDispatched', 'stepsTimedOut', 'conflictsDetected']) {
+  for (const key of [
+    'tasksTotal',
+    'tasksCompleted',
+    'tasksFailed',
+    'stepsDispatched',
+    'stepsTimedOut',
+    'conflictsDetected'
+  ]) {
     const value = Number(data.stats[key]);
     if (Number.isFinite(value) && value > stats[key]) stats[key] = Math.floor(value);
   }

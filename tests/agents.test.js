@@ -29,15 +29,28 @@ async function main() {
   check('GUARD ONLINE col server', body.guard.status === 'ONLINE', body.guard.status);
   check('stessa sessione per entrambi', body.core.sessionId === body.guard.sessionId, body.core.sessionId);
   check('ruoli dichiarati', body.core.name === 'LONEWOLF CORE' && body.guard.name === 'LONEWOLF GUARD');
-  check('motore dichiarato deterministico', body.core.engine.includes('regole deterministiche') && body.guard.engine.includes('regole deterministiche'));
+  check(
+    'motore dichiarato deterministico',
+    body.core.engine.includes('regole deterministiche') && body.guard.engine.includes('regole deterministiche')
+  );
   check('registro GUARD ancorato alla catena (ancora esterna attiva)', body.registryAnchored === true);
 
   console.log('--- 2. PERMESSI E PROTOCOLLO CONTROLLATO ---');
   check('GUARD senza permesso di contenimento', !body.guard.permissions.includes('request_containment'));
   check('GUARD senza permesso di mutare log', !JSON.stringify(body.guard.permissions).includes('log_mutation'));
-  check('permessi minimi elencati', body.core.permissions.includes('request_containment') && body.guard.permissions.includes('report_to_core'));
-  check('registro GUARD consultabile e append-only', body.guard.registrySize > 0 && Array.isArray(body.guard.registryTail ?? body.guard.logTail));
-  check('messaggi iniziali tracciati', Array.isArray(body.comms) && body.commsTotal > 0, `${body.commsTotal} comunicazioni`);
+  check(
+    'permessi minimi elencati',
+    body.core.permissions.includes('request_containment') && body.guard.permissions.includes('report_to_core')
+  );
+  check(
+    'registro GUARD consultabile e append-only',
+    body.guard.registrySize > 0 && Array.isArray(body.guard.registryTail ?? body.guard.logTail)
+  );
+  check(
+    'messaggi iniziali tracciati',
+    Array.isArray(body.comms) && body.commsTotal > 0,
+    `${body.commsTotal} comunicazioni`
+  );
 
   console.log('--- 3. GUARD: ANALISI EVENTI SICUREZZA REALI ---');
   for (let i = 0; i < 6; i++) {
@@ -50,15 +63,32 @@ async function main() {
   body = await res.json();
   check('GUARD ha analizzato gli eventi', body.guard.eventsAnalyzed >= 7, `analizzati=${body.guard.eventsAnalyzed}`);
   check('GUARD livello minaccia sopra NORMALE', body.guard.threatLevel !== 'NORMALE', body.guard.threatLevel);
-  check('tentativi ripetuti rilevati', body.guard.repeatedSources.length > 0, JSON.stringify(body.guard.repeatedSources.slice(0, 2)));
-  check('findings GUARD registrati', body.guard.findings.some((f) => f.rule === 'tentativi_ripetuti'));
-  check('comunicazioni GUARD -> CORE presenti', body.comms.some((c) => c.from === 'guard' && c.accepted));
+  check(
+    'tentativi ripetuti rilevati',
+    body.guard.repeatedSources.length > 0,
+    JSON.stringify(body.guard.repeatedSources.slice(0, 2))
+  );
+  check(
+    'findings GUARD registrati',
+    body.guard.findings.some((f) => f.rule === 'tentativi_ripetuti')
+  );
+  check(
+    'comunicazioni GUARD -> CORE presenti',
+    body.comms.some((c) => c.from === 'guard' && c.accepted)
+  );
 
   console.log('--- 4. CORE: MONITORAGGIO E COORDINAMENTO ---');
   check('CORE cicli di analisi attivi', body.core.iterations > 0, `iterazioni=${body.core.iterations}`);
   check('CORE riceve metriche reali', body.core.lastEvent && body.core.lastEvent.busType === 'metrics');
-  check('CORE legge livello minaccia GUARD', body.core.guardLink.threatLevel === body.guard.threatLevel, body.core.guardLink.threatLevel);
-  check('attivita corrente espressa', typeof body.core.currentActivity === 'string' && body.core.currentActivity.length > 0);
+  check(
+    'CORE legge livello minaccia GUARD',
+    body.core.guardLink.threatLevel === body.guard.threatLevel,
+    body.core.guardLink.threatLevel
+  );
+  check(
+    'attivita corrente espressa',
+    typeof body.core.currentActivity === 'string' && body.core.currentActivity.length > 0
+  );
 
   console.log('--- 5. CATENA DI CONTENIMENTO (tramite security esistente) ---');
   const reqBefore = body.core.containmentRequests;
@@ -66,19 +96,44 @@ async function main() {
     await get('/api/status');
   }
   await sleep(500);
-  const unblockRes = await fetch(BASE + '/api/security/unblock', { method: 'POST', headers: ADMIN, body: JSON.stringify({ ip: '127.0.0.1' }) });
+  const unblockRes = await fetch(BASE + '/api/security/unblock', {
+    method: 'POST',
+    headers: ADMIN,
+    body: JSON.stringify({ ip: '127.0.0.1' })
+  });
   check('unblock admin mentre ambiente saturo', unblockRes.status === 200);
   await sleep(300);
 
   res = await get('/api/agents');
   body = await res.json();
   check('GUARD a livello CRITICO oltre soglia', body.guard.threatLevel === 'CRITICO', body.guard.threatLevel);
-  check('CORE ha ricevuto threat_report', body.comms.some((c) => c.from === 'guard' && c.to === 'core' && c.type === 'threat_report'));
-  check('CORE ha inoltrato richiesta di contenimento una sola volta per transizione (anti-duplicati)', body.core.containmentRequests >= 1 && body.core.containmentRequests === reqBefore, `${body.core.containmentRequests} richieste`);
-  check('findings contenimento registrati da CORE', body.core.findings.some((f) => f.rule === 'contenimento'));
-  check('soglie di security mantengono la decisione finale', body.comms.some((c) => c.from === 'guard' && c.to === 'core' && c.type === 'threat_report'));
+  check(
+    'CORE ha ricevuto threat_report',
+    body.comms.some((c) => c.from === 'guard' && c.to === 'core' && c.type === 'threat_report')
+  );
+  // Su un server pulito la prima transizione a CRITICO avviene durante questo burst
+  // (i 7 eventi anomali della sezione 3 generano 14 eventi in finestra, sotto la
+  // soglia di allerta): il conteggio può quindi crescere al massimo di 1. L'invariante
+  // anti-duplicati è che il burst NON generi più di una richiesta di contenimento.
+  check(
+    'CORE ha inoltrato richiesta di contenimento una sola volta per transizione (anti-duplicati)',
+    body.core.containmentRequests >= 1 && body.core.containmentRequests <= reqBefore + 1,
+    `${body.core.containmentRequests} richieste (prima del burst: ${reqBefore})`
+  );
+  check(
+    'findings contenimento registrati da CORE',
+    body.core.findings.some((f) => f.rule === 'contenimento')
+  );
+  check(
+    'soglie di security mantengono la decisione finale',
+    body.comms.some((c) => c.from === 'guard' && c.to === 'core' && c.type === 'threat_report')
+  );
 
-  await fetch(BASE + '/api/security/unblock', { method: 'POST', headers: ADMIN, body: JSON.stringify({ ip: '127.0.0.1' }) });
+  await fetch(BASE + '/api/security/unblock', {
+    method: 'POST',
+    headers: ADMIN,
+    body: JSON.stringify({ ip: '127.0.0.1' })
+  });
   res = await get('/api/status');
   check('sistema di sicurezza resta l\u2019unica autorit\u00e0 di blocco (sblocco admin ok)', res.status === 200);
 
@@ -86,8 +141,14 @@ async function main() {
   await sleep(9000);
   res = await get('/api/agents');
   body = await res.json();
-  check('CORE ha richiesto verifica integrit\u00e0 (tick x5)', body.comms.some((c) => c.type === 'integrity_request'));
-  check('GUARD risponde con integrity_result', body.comms.some((c) => c.type === 'integrity_result'));
+  check(
+    'CORE ha richiesto verifica integrit\u00e0 (tick x5)',
+    body.comms.some((c) => c.type === 'integrity_request')
+  );
+  check(
+    'GUARD risponde con integrity_result',
+    body.comms.some((c) => c.type === 'integrity_result')
+  );
   check('stato integrit\u00e0 dichiarato', body.guard.integrity === 'verificata', body.guard.integrity);
 
   console.log('--- 7. SSE: EVENTI AGENTI IN STREAM ---');
