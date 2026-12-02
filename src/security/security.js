@@ -37,11 +37,34 @@ const mutations = new Map(); // identità -> { count, windowStart } per il limit
 const adminAuthFailures = new Map(); // ip normalizzato -> { count, windowStart, blockedUntil }
 const ADMIN_AUTH_TRACKED_MAX = 10000; // cap: la mappa non può crescere senza limiti
 
-function evictAdminAuthIfNeeded() {
-  if (adminAuthFailures.size <= ADMIN_AUTH_TRACKED_MAX) return;
-  const entries = [...adminAuthFailures.entries()].sort((a, b) => a[1].windowStart - b[1].windowStart);
-  const daRimuovere = adminAuthFailures.size - ADMIN_AUTH_TRACKED_MAX;
-  for (let i = 0; i < daRimuovere; i += 1) adminAuthFailures.delete(entries[i][0]);
+// Libera spazio nella mappa rispettando le PRIORITA' DI EVICTION (Fase 17.2):
+//   1. prima le voci con blocco GIA' SCADUTO (inattive);
+//   2. poi le voci MAI bloccate, dalle piu' vecchie;
+//   3. MAI le voci con blocco ATTIVO (blockedUntil > now).
+// Ritorna true se c'e' spazio dopo l'eviction; false se tutte le voci
+// rimanenti hanno un blocco attivo e il cap e' esaurito (fail-safe: la nuova
+// sorgente NON viene tracciata, il limite resta comunque rispettato).
+function liberaSpazioAdminAuth(now) {
+  if (adminAuthFailures.size < ADMIN_AUTH_TRACKED_MAX) return true;
+  const scadute = [];
+  for (const [key, entry] of adminAuthFailures) {
+    if (entry.blockedUntil && entry.blockedUntil <= now) scadute.push([key, entry.windowStart]);
+  }
+  scadute.sort((a, b) => a[1] - b[1]);
+  for (const [key] of scadute) {
+    adminAuthFailures.delete(key);
+    if (adminAuthFailures.size < ADMIN_AUTH_TRACKED_MAX) return true;
+  }
+  const maiBloccate = [];
+  for (const [key, entry] of adminAuthFailures) {
+    if (!entry.blockedUntil) maiBloccate.push([key, entry.windowStart]);
+  }
+  maiBloccate.sort((a, b) => a[1] - b[1]);
+  for (const [key] of maiBloccate) {
+    adminAuthFailures.delete(key);
+    if (adminAuthFailures.size < ADMIN_AUTH_TRACKED_MAX) return true;
+  }
+  return false;
 }
 
 // Verifica se la sorgente è attualmente bloccata per fallimenti di
@@ -66,12 +89,26 @@ function noteAdminAuthFailure(ip) {
   const now = Date.now();
   counters.adminAuthFailures += 1;
   let entry = adminAuthFailures.get(key);
-  if (!entry || now - entry.windowStart >= config.security.adminAuthWindowMs) {
+  if (entry) {
+    if (now - entry.windowStart >= config.security.adminAuthWindowMs) {
+      entry = { count: 0, windowStart: now, blockedUntil: 0 };
+      adminAuthFailures.set(key, entry);
+    }
+  } else if (adminAuthFailures.size >= ADMIN_AUTH_TRACKED_MAX && !liberaSpazioAdminAuth(now)) {
+    // Fail-safe: capacita' esaurita e tutte le voci hanno un blocco attivo.
+    // Il limite resta rispettato: il fallimento NON viene tracciato e la nuova
+    // sorgente NON puo' cancellare il blocco attivo di un altro IP.
+    recordEvent(
+      'admin_auth_untracked',
+      ip,
+      'Limite di tracciamento autenticazione amministrativa esaurito: fallimento non tracciato'
+    );
+    return { blocked: false, tracked: false, attempts: 0 };
+  } else {
     entry = { count: 0, windowStart: now, blockedUntil: 0 };
     adminAuthFailures.set(key, entry);
   }
   entry.count += 1;
-  evictAdminAuthIfNeeded();
   if (entry.count >= config.security.adminMaxFailures) {
     entry.blockedUntil = now + config.security.adminAuthBlockMs;
     counters.adminAuthBlocked += 1;

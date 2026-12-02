@@ -87,6 +87,84 @@ function runModuleChild() {
   }
 }
 
+// Child generico per i test di eviction/saturazione (Fase 17.2 hardening).
+function runChild(expr, envExtra) {
+  const res = spawnSync(process.execPath, ['-e', expr], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: { ...process.env, ...envExtra }
+  });
+  try {
+    return JSON.parse(res.stdout);
+  } catch (err) {
+    throw new Error(`child eviction non JSON: ${((res.stdout || '') + (res.stderr || '')).slice(0, 300)}`);
+  }
+}
+
+// EV1: priorita' di eviction. Una voce MAI bloccata (la piu' vecchia) viene
+// eliminata PRIMA di qualsiasi voce con blocco ATTIVO; la voce mai bloccata
+// piu' recente sopravvive e i blocchi attivi restano intatti.
+const EV1_EXPR = `
+  const security = require('./src/security/security');
+  const out = {};
+  security.noteAdminAuthFailure('10.1.0.1'); // A: mai bloccata (1/2), la piu' vecchia
+  security.noteAdminAuthFailure('10.1.0.2'); // B: mai bloccata (1/2)
+  for (let i = 0; i < 9998; i += 1) {
+    const ip = '10.2.' + Math.floor(i / 256) + '.' + (i % 256);
+    security.noteAdminAuthFailure(ip);
+    security.noteAdminAuthFailure(ip); // 2 fallimenti -> blocco ATTIVO (soglia 2)
+  }
+  out.trackedPieni = security.snapshot().adminAuthTracked;
+  out.nuovo = security.noteAdminAuthFailure('10.3.0.1'); // forza l'eviction
+  out.bPreservato = security.noteAdminAuthFailure('10.1.0.2'); // entry originale: 1 -> 2
+  out.aRievocato = security.noteAdminAuthFailure('10.1.0.1'); // attempts 1 => A era stata eliminata
+  out.gateAttivoC1 = security.adminAuthGate('10.2.0.0');
+  out.gateAttivoCUltimo = security.adminAuthGate('10.2.39.5');
+  console.log(JSON.stringify(out));
+  process.exit(0);
+`;
+
+// EV2: una voce con blocco SCADUTO e' eliminabile e ha PRIORITA' sulle voci
+// mai bloccate (che restano preservate finche' esistono scadute eliminabili).
+const EV2_EXPR = `
+  const security = require('./src/security/security');
+  const out = {};
+  security.noteAdminAuthFailure('10.1.0.9'); // M: mai bloccata (1/2), la piu' vecchia
+  for (let i = 0; i < 9999; i += 1) {
+    const ip = '10.4.' + Math.floor(i / 256) + '.' + (i % 256);
+    security.noteAdminAuthFailure(ip);
+    security.noteAdminAuthFailure(ip); // blocco attivo che scade tra 1000ms
+  }
+  out.trackedPieni = security.snapshot().adminAuthTracked;
+  setTimeout(() => {
+    out.nuovo = security.noteAdminAuthFailure('10.5.0.1'); // eviction: deve scegliere una SCADUTA
+    out.trackedDopo = security.snapshot().adminAuthTracked;
+    out.mPreservato = security.noteAdminAuthFailure('10.1.0.9'); // 1 -> 2: M era rimasta
+    console.log(JSON.stringify(out));
+    process.exit(0);
+  }, 1300);
+`;
+
+// EV3: saturazione totale - tutte le 10000 voci con blocco ATTIVO e capacita'
+// esaurita: fail-safe (nuovo fallimento NON tracciato) senza superare il cap
+// e senza cancellare il blocco attivo di nessun altro IP.
+const EV3_EXPR = `
+  const security = require('./src/security/security');
+  const out = {};
+  for (let i = 0; i < 10000; i += 1) {
+    security.noteAdminAuthFailure('10.6.' + Math.floor(i / 256) + '.' + (i % 256));
+  }
+  out.trackedPieni = security.snapshot().adminAuthTracked;
+  out.saturo = security.noteAdminAuthFailure('10.7.0.1');
+  out.trackedDopo = security.snapshot().adminAuthTracked;
+  out.gateC1 = security.adminAuthGate('10.6.0.0');
+  out.gateC5k = security.adminAuthGate('10.6.19.136');
+  out.gateCUltimo = security.adminAuthGate('10.6.39.15');
+  out.eventoUntracked = security.snapshot().events.some((e) => e.type === 'admin_auth_untracked');
+  console.log(JSON.stringify(out));
+  process.exit(0);
+`;
+
 // ============ PARTE B: TEST HTTP END-TO-END (server reale) ============
 
 const SERVER_PORT = 3215;
@@ -169,6 +247,93 @@ async function main() {
   check('scadenza del blocco: accesso nuovamente consentito', mod.gateDopoScadenza.blocked === false);
   check('mappa limitata: mai oltre il cap (10000)', mod.trackedDopoCap <= 10000, `tracked=${mod.trackedDopoCap}`);
   check('nessun token o dato sensibile negli eventi di sicurezza', !/lw-admin|TEST.*token/i.test(mod.eventi));
+
+  console.log("--- PARTE A2: EVICTION CON PRIORITA' E SATURAZIONE (hardening) ---");
+  const ev1 = runChild(EV1_EXPR, {
+    AUTH_ADMIN_MAX_FAILURES: '2',
+    AUTH_ADMIN_BLOCK_MS: '60000',
+    AUTH_ADMIN_WINDOW_MS: '60000'
+  });
+  check(
+    'EV1 mappa piena a 10000 (2 mai bloccate + 9998 blocchi attivi)',
+    ev1.trackedPieni === 10000,
+    `tracked=${ev1.trackedPieni}`
+  );
+  check(
+    'EV1 nuovo IP tracciato tramite eviction di una voce MAI bloccata (attempts 1, non bloccato)',
+    ev1.nuovo && ev1.nuovo.attempts === 1 && ev1.nuovo.blocked === false,
+    JSON.stringify(ev1.nuovo)
+  );
+  check(
+    'EV1 voce mai bloccata piu\u2019 recente PRESERVATA (entry originale: 1 -> 2 con blocco)',
+    ev1.bPreservato && ev1.bPreservato.blocked === true && ev1.bPreservato.attempts === 2,
+    JSON.stringify(ev1.bPreservato)
+  );
+  check(
+    'EV1 voce mai bloccata piu\u2019 VECCHIA eliminata per prima (nuova entry: attempts 1)',
+    ev1.aRievocato && ev1.aRievocato.attempts === 1 && ev1.aRievocato.blocked === false,
+    JSON.stringify(ev1.aRievocato)
+  );
+  check(
+    'EV1 blocchi ATTIVI di altri IP PRESERVATI dopo eviction (gate campione)',
+    ev1.gateAttivoC1 &&
+      ev1.gateAttivoC1.blocked === true &&
+      ev1.gateAttivoCUltimo &&
+      ev1.gateAttivoCUltimo.blocked === true
+  );
+
+  const ev2 = runChild(EV2_EXPR, {
+    AUTH_ADMIN_MAX_FAILURES: '2',
+    AUTH_ADMIN_BLOCK_MS: '1000',
+    AUTH_ADMIN_WINDOW_MS: '60000'
+  });
+  check(
+    'EV2 mappa piena a 10000 (1 mai bloccata + 9999 blocchi poi scaduti)',
+    ev2.trackedPieni === 10000,
+    `tracked=${ev2.trackedPieni}`
+  );
+  check(
+    'EV2 voce con blocco SCADUTO eliminabile: nuovo IP tracciato (attempts 1)',
+    ev2.nuovo && ev2.nuovo.attempts === 1 && ev2.nuovo.blocked === false,
+    JSON.stringify(ev2.nuovo)
+  );
+  check(
+    'EV2 cap rispettato dopo eviction di voce scaduta (10000)',
+    ev2.trackedDopo === 10000,
+    `tracked=${ev2.trackedDopo}`
+  );
+  check(
+    'EV2 voce MAI bloccata preservata quando esistono scadute eliminabili (1 -> 2 con blocco)',
+    ev2.mPreservato && ev2.mPreservato.blocked === true && ev2.mPreservato.attempts === 2,
+    JSON.stringify(ev2.mPreservato)
+  );
+
+  const ev3 = runChild(EV3_EXPR, {
+    AUTH_ADMIN_MAX_FAILURES: '1',
+    AUTH_ADMIN_BLOCK_MS: '60000',
+    AUTH_ADMIN_WINDOW_MS: '60000'
+  });
+  check('EV3 saturazione: 10000 IP con blocco ATTIVO', ev3.trackedPieni === 10000, `tracked=${ev3.trackedPieni}`);
+  check(
+    'EV3 mappa satura di soli blocchi attivi: nuovo fallimento NON tracciato (fail-safe)',
+    ev3.saturo && ev3.saturo.tracked === false && ev3.saturo.blocked === false && ev3.saturo.attempts === 0,
+    JSON.stringify(ev3.saturo)
+  );
+  check(
+    'EV3 cap rispettato dal fail-safe (10000, mai di piu\u2019)',
+    ev3.trackedDopo === 10000,
+    `tracked=${ev3.trackedDopo}`
+  );
+  check(
+    'EV3 nessun blocco attivo rimosso dal fail-safe (gate su 3 IP campione)',
+    ev3.gateC1 &&
+      ev3.gateC1.blocked === true &&
+      ev3.gateC5k &&
+      ev3.gateC5k.blocked === true &&
+      ev3.gateCUltimo &&
+      ev3.gateCUltimo.blocked === true
+  );
+  check('EV3 evento admin_auth_untracked registrato (osservabilita\u2019 fail-safe)', ev3.eventoUntracked === true);
 
   console.log('--- PARTE B: HTTP END-TO-END (server reale, TRUST_PROXY loopback) ---');
   const server = spawn(process.execPath, ['server.js'], {
