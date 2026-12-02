@@ -12,6 +12,7 @@ const stats = { registered: 0, executed: 0, denied: 0, failed: 0 };
 
 const DANGER_LEVELS = ['low', 'medium', 'high'];
 const ROLE_PERMISSIONS = { viewer: 1, operator: 2, admin: 3 };
+const VALID_PERMISSIONS = ['viewer', 'operator', 'admin'];
 
 function validateSchema(args, schema) {
   const errors = [];
@@ -39,6 +40,14 @@ function register(def) {
   if (!def || !DANGER_LEVELS.includes(def.dangerLevel)) errors.push('dangerLevel deve essere low|medium|high');
   if (!def || !Array.isArray(def.args)) errors.push('schema args mancante');
   if (!def || typeof def.description !== 'string' || def.description.length < 5) errors.push('descrizione mancante');
+  // Permessi RIGOROSI (Fase 18): solo ruoli previsti. Un valore sconosciuto
+  // NON e' mai interpretabile come autorizzazione valida (fail-closed).
+  if (
+    !def ||
+    !(def.permissions === undefined || def.permissions === null || VALID_PERMISSIONS.includes(def.permissions))
+  ) {
+    errors.push('permissions deve essere viewer|operator|admin (o assente)');
+  }
   if (errors.length > 0) return { ok: false, errors };
 
   registry.set(def.name, {
@@ -88,10 +97,14 @@ function logAudit(entry) {
 }
 
 // Verifica permessi: permissions è il ruolo minimo richiesto (viewer|operator|admin).
+// FAIL-CLOSED (Fase 18): un permesso registrato non previsto non apre nulla;
+// la registrazione lo rifiuta comunque (difesa in profondità).
 function checkPermission(tool, role) {
   if (!tool.permissions) return { allowed: true };
   const required = ROLE_PERMISSIONS[tool.permissions];
-  if (!required) return { allowed: true };
+  if (!required) {
+    return { allowed: false, reason: `permesso del tool non valido ("${tool.permissions}"): accesso negato` };
+  }
   const level = ROLE_PERMISSIONS[role] || 0;
   if (level < required)
     return { allowed: false, reason: `ruolo "${role}" insufficiente (richiesto: ${tool.permissions})` };

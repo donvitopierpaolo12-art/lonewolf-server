@@ -1,14 +1,18 @@
 const config = require('../config');
 const eventBus = require('../events/eventBus');
 const persist = require('../persist/stateStore');
+const { isValidIp } = require('../utils/netip');
 
 const counters = {
   blockedRequests: 0,
   suspiciousAttempts: 0,
   anomaliesDetected: 0,
   blocksIssued: 0,
+  blocksUntracked: 0,
   adminAuthFailures: 0,
-  adminAuthBlocked: 0
+  adminAuthBlocked: 0,
+  adminAuthUntracked: 0,
+  adminAuthOverflowBlocks: 0
 };
 
 const log = [];
@@ -17,6 +21,39 @@ const suspicious = new Map();
 const blocked = new Map();
 const lastLoggedAt = new Map();
 const mutations = new Map(); // identità -> { count, windowStart } per il limite di operazioni amministrative
+
+// ============================================================
+// LIMITI DI MEMORIA DELLE STRUTTURE DI SICUREZZA (Fase 18)
+// Sotto attacco distribuito (decine di migliaia di sorgenti fittizie) nessuna
+// mappa puo' crescere senza tetto: ogni struttura ha un CAP e un'eviction a
+// tempo di INSERIMENTO, oltre al cleanup periodico (che non e' l'unica
+// protezione). Priorita' di eviction: 1) voci con finestra/blocco SCADUTO;
+// 2) voci piu' vecchie. Le voci PROTETTE (blocchi attivi) non vengono MAI
+// eliminate per fare spazio. Complessita': scansione O(n) SOLO quando la
+// mappa e' piena, nessun ordinamento sulle richieste normali.
+// ============================================================
+const SECURITY_MAP_CAP = 10000;
+
+function ensureMapCapacity(map, cap, now, isExpiredAt, getTs, isProtected) {
+  if (map.size < cap) return true;
+  const scadute = [];
+  const vecchie = [];
+  for (const [key, value] of map) {
+    if (isExpiredAt(value, now)) scadute.push([key, getTs(value)]);
+    else if (!isProtected || !isProtected(value, now)) vecchie.push([key, getTs(value)]);
+  }
+  scadute.sort((a, b) => a[1] - b[1]);
+  for (const [key] of scadute) {
+    map.delete(key);
+    if (map.size < cap) return true;
+  }
+  vecchie.sort((a, b) => a[1] - b[1]);
+  for (const [key] of vecchie) {
+    map.delete(key);
+    if (map.size < cap) return true;
+  }
+  return map.size < cap;
+}
 
 // ============================================================
 // LIMITER DEDICATO ALL'AUTENTICAZIONE DI /api/security/unblock
@@ -67,13 +104,29 @@ function liberaSpazioAdminAuth(now) {
   return false;
 }
 
+// FAIL-CLOSED IN SATURAZIONE (Fase 18): se tutte le voci tracciabili hanno un
+// blocco ATTIVO, una sorgente nuova NON resta senza limiti. Un limiter di
+// overflow GLOBALE (contatore e finestra indipendenti) porta al rifiuto 429
+// delle sorgenti NON tracciabili PRIMA del confronto del token (via
+// adminAuthGate). I blocchi attivi esistenti non vengono mai toccati; le
+// sorgenti tracciate continuano a seguire la propria finestra individuale.
+const adminAuthOverflow = { count: 0, windowStart: 0, blockedUntil: 0 };
+
 // Verifica se la sorgente è attualmente bloccata per fallimenti di
 // autenticazione amministrativa. Un blocco scaduto rimette la sorgente pulita.
 function adminAuthGate(ip) {
   const key = normalizeIp(ip);
   const now = Date.now();
   const entry = adminAuthFailures.get(key);
-  if (!entry) return { blocked: false };
+  if (!entry) {
+    // Fail-closed (Fase 18): a saturazione del limiter le sorgenti NON
+    // tracciate vengono rifiutate PRIMA del confronto del token: nessun IP
+    // sconosciuto puo' tentare l'autenticazione senza limite.
+    if (adminAuthOverflow.blockedUntil > now) {
+      return { blocked: true, retryAfterMs: adminAuthOverflow.blockedUntil - now, reason: 'saturazione_limiter' };
+    }
+    return { blocked: false };
+  }
   if (entry.blockedUntil > now) {
     return { blocked: true, retryAfterMs: entry.blockedUntil - now };
   }
@@ -95,15 +148,35 @@ function noteAdminAuthFailure(ip) {
       adminAuthFailures.set(key, entry);
     }
   } else if (adminAuthFailures.size >= ADMIN_AUTH_TRACKED_MAX && !liberaSpazioAdminAuth(now)) {
-    // Fail-safe: capacita' esaurita e tutte le voci hanno un blocco attivo.
-    // Il limite resta rispettato: il fallimento NON viene tracciato e la nuova
-    // sorgente NON puo' cancellare il blocco attivo di un altro IP.
+    // Fail-safe FAIL-CLOSED (Fase 18): capacita' esaurita e tutte le voci
+    // hanno un blocco attivo. Il fallimento non e' tracciabile per-IP, ma NON
+    // resta senza limiti: alimenta il limiter di overflow globale che, superata
+    // la soglia, attiva il rifiuto temporaneo delle sorgenti non tracciabili.
+    counters.adminAuthUntracked += 1;
     recordEvent(
       'admin_auth_untracked',
       ip,
       'Limite di tracciamento autenticazione amministrativa esaurito: fallimento non tracciato'
     );
-    return { blocked: false, tracked: false, attempts: 0 };
+    if (adminAuthOverflow.blockedUntil <= now) {
+      if (!adminAuthOverflow.windowStart || now - adminAuthOverflow.windowStart >= config.security.adminAuthWindowMs) {
+        adminAuthOverflow.count = 0;
+        adminAuthOverflow.windowStart = now;
+      }
+      adminAuthOverflow.count += 1;
+      if (adminAuthOverflow.count > config.security.adminAuthOverflowMax) {
+        adminAuthOverflow.blockedUntil = now + config.security.adminAuthBlockMs;
+        adminAuthOverflow.count = 0;
+        adminAuthOverflow.windowStart = now;
+        counters.adminAuthOverflowBlocks += 1;
+        recordEvent(
+          'admin_auth_overflow',
+          ip,
+          'Saturazione del limiter: sorgenti non tracciabili rifiutate temporaneamente (fail-closed)'
+        );
+      }
+    }
+    return { blocked: false, tracked: false, overflowActive: adminAuthOverflow.blockedUntil > now, attempts: 0 };
   } else {
     entry = { count: 0, windowStart: now, blockedUntil: 0 };
     adminAuthFailures.set(key, entry);
@@ -154,10 +227,39 @@ function decodeCandidates(rawUrl) {
 
 let cleanupTimer = null;
 
+// Canonicalizzazione delle identita' di rete (Fase 18): rappresentazioni
+// diverse dello stesso indirizzo devono coincidere, altrimenti rate limit,
+// blocchi e limiter admin possono essere aggirati ruotando la forma dell'IP
+// (es. '10.0.0.1' vs '010.0.0.1' vs '::ffff:10.0.0.1' vs 'fe80::1%eth0').
+//   - trim + lowercase;
+//   - scope id IPv6 rimosso (fe80::1%eth0 === fe80::1);
+//   - prefisso IPv4-mapped '::ffff:' rimosso;
+//   - IPv4 accettato SOLO in forma canonica (niente zeri iniziali: '010.0.0.1'
+//     e' ambiguo e NON coincide con '10.0.0.1');
+//   - IPv4/IPv6 malformati -> bucket condiviso 'invalida' (fail-closed: tutte
+//     le rappresentazioni non valide finiscono nello stesso contatore e
+//     subiscono gli stessi blocchi, nessuna via di evasione);
+//   - etichette interne non-IP (es. 'sistema') restano invariate.
 function normalizeIp(ip) {
-  const value = String(ip || '').replace('::ffff:', '');
+  let value = String(ip || '')
+    .trim()
+    .toLowerCase();
+  if (!value) return 'sconosciuta';
+  const pct = value.indexOf('%');
+  if (pct !== -1) value = value.slice(0, pct);
+  if (value.startsWith('::ffff:')) value = value.slice(7);
+  if (!value) return 'invalida';
   if (value === '::1') return '127.0.0.1';
-  return value || 'sconosciuta';
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (v4) {
+    const canonica = v4.slice(1).every((o) => {
+      const n = Number(o);
+      return n <= 255 && String(n) === o;
+    });
+    return canonica ? `${Number(v4[1])}.${Number(v4[2])}.${Number(v4[3])}.${Number(v4[4])}` : 'invalida';
+  }
+  if (value.includes(':')) return isValidIp(value) ? value : 'invalida';
+  return value;
 }
 
 function maskIp(ip) {
@@ -174,6 +276,16 @@ function recordEvent(type, ip, detail) {
   const now = Date.now();
   const lastAt = lastLoggedAt.get(key) || 0;
   const throttled = now - lastAt < 500;
+  if (!lastLoggedAt.has(key)) {
+    // Cap memoria (Fase 18): la mappa di throttling non cresce senza tetto.
+    ensureMapCapacity(
+      lastLoggedAt,
+      SECURITY_MAP_CAP,
+      now,
+      (v, n) => n - v >= config.security.windowMs,
+      (v) => v
+    );
+  }
   lastLoggedAt.set(key, now);
   if (throttled) return;
 
@@ -190,13 +302,35 @@ function recordEvent(type, ip, detail) {
 }
 
 function block(ip, reason, now) {
-  blocked.set(normalizeIp(ip), {
+  const key = normalizeIp(ip);
+  if (!blocked.has(key)) {
+    // Cap memoria (Fase 18): mai oltre SECURITY_MAP_CAP blocchi registrati;
+    // l'eviction non tocca MAI i blocchi attivi. Se la capacita' e' esaurita
+    // con soli blocchi attivi, il nuovo blocco non e' registrabile (fail-safe
+    // documentato): la richiesta corrente resta comunque rifiutata dal
+    // percorso che ha invocato block().
+    const spazio = ensureMapCapacity(
+      blocked,
+      SECURITY_MAP_CAP,
+      now,
+      (v) => v.until <= now,
+      (v) => v.until,
+      (v, n) => v.until > n
+    );
+    if (!spazio) {
+      counters.blocksUntracked += 1;
+      recordEvent('block_untracked', ip, 'Limite di blocchi attivi raggiunto: blocco non registrabile');
+      return false;
+    }
+  }
+  blocked.set(key, {
     until: now + config.security.blockDurationMs,
     reason,
     at: now
   });
   counters.blocksIssued += 1;
   recordEvent('security_block', ip, `${reason} · blocco temporaneo ${config.security.blockDurationMs / 1000}s`);
+  return true;
 }
 
 function observe(type, ip, detail) {
@@ -216,6 +350,16 @@ function registerSuspicious(ip, detail) {
   const entry = suspicious.get(normalized);
   const inWindow = entry && now - entry.windowStart < config.security.windowMs;
   const count = inWindow ? entry.count + 1 : 1;
+  if (!inWindow) {
+    // Cap memoria (Fase 18): eviction a tempo di inserimento di una nuova finestra.
+    ensureMapCapacity(
+      suspicious,
+      SECURITY_MAP_CAP,
+      now,
+      (v, n) => n - v.windowStart >= config.security.windowMs,
+      (v) => v.windowStart
+    );
+  }
   suspicious.set(normalized, {
     count,
     windowStart: inWindow ? entry.windowStart : now
@@ -267,11 +411,22 @@ function guard(req, res, next) {
   if (!adminEscape) {
     const window = hits.get(ip);
     if (!window || now - window.windowStart >= config.security.windowMs) {
+      // Cap memoria (Fase 18): eviction a tempo di inserimento (prima le
+      // finestre scadute, poi le piu' vecchie). Limitazione documentata: con
+      // piu' di SECURITY_MAP_CAP sorgenti DISTINTE nella stessa finestra la
+      // piu' vecchia perde il proprio contatore per fare posto.
+      ensureMapCapacity(
+        hits,
+        SECURITY_MAP_CAP,
+        now,
+        (v, n) => n - v.windowStart >= config.security.windowMs,
+        (v) => v.windowStart
+      );
       hits.set(ip, { count: 1, windowStart: now });
     } else {
       window.count += 1;
       if (window.count > config.security.maxRequests) {
-        block(
+        const bloccoRegistrato = block(
           ip,
           `Rate limit: oltre ${config.security.maxRequests} richieste in ${config.security.windowMs / 1000}s`,
           now
@@ -279,10 +434,11 @@ function guard(req, res, next) {
         counters.blockedRequests += 1;
         recordEvent('blocked_request', ip, 'Richiesta rifiutata: superato il rate limit');
         observe('rate_limit_block', ip, 'Richiesta rifiutata: superato il rate limit');
+        const bloccoAttivo = bloccoRegistrato ? blocked.get(ip) : null;
         return res.status(429).json({
           success: false,
           error: 'Too Many Requests',
-          retryAfterMs: blocked.get(ip).until - now
+          retryAfterMs: bloccoAttivo ? bloccoAttivo.until - now : config.security.blockDurationMs
         });
       }
     }
@@ -297,6 +453,16 @@ function mutationLimit(identityId, windowMs, max) {
   const now = Date.now();
   const entry = mutations.get(identityId);
   if (!entry || now - entry.windowStart >= windowMs) {
+    if (!entry) {
+      // Cap memoria (Fase 18): la mappa delle identita' non cresce senza tetto.
+      ensureMapCapacity(
+        mutations,
+        SECURITY_MAP_CAP,
+        now,
+        (v, n) => n - v.windowStart >= config.auth.mutationWindowMs,
+        (v) => v.windowStart
+      );
+    }
     mutations.set(identityId, { count: 1, windowStart: now });
     return { allowed: true };
   }
@@ -353,12 +519,15 @@ function snapshot() {
       suspiciousThreshold: config.security.suspiciousThreshold,
       mutationMax: config.auth.mutationMax,
       adminMaxFailures: config.security.adminMaxFailures,
-      adminAuthBlockSec: config.security.adminAuthBlockMs / 1000
+      adminAuthBlockSec: config.security.adminAuthBlockMs / 1000,
+      adminAuthOverflowMax: config.security.adminAuthOverflowMax
     },
     counters: countSnapshot(),
     // Sorgenti attualmente tracciate dal limiter di autenticazione amministrativa
     // (osservabilità del limite in memoria: mai contenuti dei token).
     adminAuthTracked: adminAuthFailures.size,
+    // Fail-closed (Fase 18): stato del limiter di overflow in saturazione.
+    adminAuthOverflowActive: adminAuthOverflow.blockedUntil > Date.now(),
     blockedSources: Array.from(blocked.entries()).map(([ip, entry]) => ({
       source: maskIp(ip),
       reason: entry.reason,
@@ -478,6 +647,15 @@ function startCleanup() {
       if (bloccoScaduto && now - entry.windowStart >= config.security.adminAuthWindowMs) {
         adminAuthFailures.delete(ip);
       }
+    }
+    // Finestra del limiter di overflow: scaduta la finestra il contatore riparte.
+    if (
+      (!adminAuthOverflow.blockedUntil || adminAuthOverflow.blockedUntil <= now) &&
+      adminAuthOverflow.windowStart &&
+      now - adminAuthOverflow.windowStart >= config.security.adminAuthWindowMs
+    ) {
+      adminAuthOverflow.count = 0;
+      adminAuthOverflow.windowStart = now;
     }
   }, 30000);
   if (cleanupTimer.unref) cleanupTimer.unref();

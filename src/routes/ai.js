@@ -5,7 +5,16 @@ const security = require('../security/security');
 
 const router = express.Router();
 
+// STATUS PUBBLICO (Fase 18): solo aggregati (modalita', statistiche numeriche,
+// provider senza errori grezzi, totale memoria). Nessuna lezione privata,
+// nessun identificativo di sessione, nessun dettaglio dei provider.
 router.get('/status', (req, res) => {
+  res.json({ success: true, ...ai.publicSnapshot() });
+});
+
+// DETTAGLIO AMMINISTRATIVO: include contesto/sessioni, estratti di memoria e
+// lastError dei provider. Solo per ruoli con privilegi elevati.
+router.get('/status/detail', requireRole('admin'), (req, res) => {
   res.json({ success: true, ...ai.snapshot() });
 });
 

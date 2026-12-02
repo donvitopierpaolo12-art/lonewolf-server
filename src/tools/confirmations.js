@@ -23,6 +23,30 @@ const persist = require('../persist/stateStore');
 
 const pending = new Map(); // id -> entry (stati pending/approved)
 const history = []; // audit delle transizioni (cap 50)
+// Cap RIGOROSO ANCHE A RUNTIME (Fase 18): prima il limite 500 era applicato
+// solo al ripristino; la creazione poteva far crescere la mappa senza tetto.
+const MAX_PENDING = 500;
+
+// Pulizia delle richieste scadute (pending E approved): le approvate scadute
+// non sono piu' utilizzabili e non devono accumularsi in memoria.
+function purgeExpired() {
+  const scadute = [];
+  for (const [id, entry] of pending) {
+    if (isExpired(entry)) scadute.push([id, entry]);
+  }
+  for (const [id, entry] of scadute) transitionToTerminal(id, entry, 'expired', { by: 'sistema (pulizia)' });
+  return scadute.length;
+}
+
+let cleanupTimer = null;
+
+// Timer periodico di pulizia (avviato dal bootstrap): la pulizia non dipende
+// solo da list()/consume().
+function startCleanup() {
+  if (cleanupTimer) return;
+  cleanupTimer = setInterval(() => purgeExpired(), 30000);
+  if (cleanupTimer.unref) cleanupTimer.unref();
+}
 
 function now() {
   return new Date();
@@ -43,6 +67,24 @@ function isAdmin(identity) {
 
 // A. request(): crea la richiesta in stato pending. Non autorizza l'esecuzione.
 function request(tool, args, identity) {
+  // Saturazione (Fase 18): prima la pulizia delle scadute, poi l'eviction delle
+  // richieste PENDING piu' vecchie (MAI delle 'approved', che sono
+  // autorizzazioni reali gia' concesse). Se restano solo approved e la mappa e'
+  // piena -> rifiuto fail-closed della nuova richiesta.
+  purgeExpired();
+  if (pending.size >= MAX_PENDING) {
+    const pendingIds = [...pending.entries()]
+      .filter(([, e]) => e.state === 'pending')
+      .sort((a, b) => Date.parse(a[1].createdAt) - Date.parse(b[1].createdAt));
+    const daRimuovere = pending.size - MAX_PENDING + 1;
+    for (let i = 0; i < Math.min(daRimuovere, pendingIds.length); i += 1) {
+      transitionToTerminal(pendingIds[i][0], pendingIds[i][1], 'expired', { by: 'sistema (saturazione)' });
+    }
+    if (pending.size >= MAX_PENDING) {
+      pushHistory({ ts: now().toISOString(), type: 'request_refused_saturated', tool: String(tool) });
+      return { error: "sistema di conferme saturo: riprovare piu' tardi" };
+    }
+  }
   const id = crypto.randomUUID(); // identificativo non prevedibile
   pending.set(id, {
     id,
@@ -326,4 +368,18 @@ function restore(data) {
 persist.registerCollector('toolConfirmations', collect);
 persist.registerValidator('toolConfirmations', (data) => Boolean(data && Array.isArray(data.history)));
 
-module.exports = { request, approve, confirm: approve, consume, reject, list, getState, snapshot, collect, restore };
+module.exports = {
+  request,
+  approve,
+  confirm: approve,
+  consume,
+  reject,
+  list,
+  getState,
+  snapshot,
+  collect,
+  restore,
+  purgeExpired,
+  startCleanup,
+  MAX_PENDING
+};

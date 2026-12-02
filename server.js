@@ -29,6 +29,7 @@ orchestrator.start();
 monitoring.start();
 metrics.start();
 security.startCleanup();
+tools.confirmations.startCleanup();
 persist.start();
 
 const server = app.listen(config.port, config.host, () => {

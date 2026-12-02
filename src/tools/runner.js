@@ -4,7 +4,7 @@ const registry = require('./registry');
 
 // TOOL RUNNER: esecuzione controllata con timeout, controllo output, audit e revoca immediata.
 
-const stats = { executed: 0, failed: 0, denied: 0, timedOut: 0 };
+const stats = { executed: 0, failed: 0, denied: 0, timedOut: 0, aborted: 0, lateCompletions: 0 };
 
 function execute(name, args, identity, options = {}) {
   const tool = registry.get(name);
@@ -49,25 +49,72 @@ function execute(name, args, identity, options = {}) {
   const started = Date.now();
   return new Promise((resolve) => {
     let settled = false;
-    const timeout = setTimeout(() => {
+    // AbortSignal (Fase 18): il timeout NON si limita a restituire 504 al
+    // client. Un controller interno viene ABORTITO allo scadere e il segnale e'
+    // passato all'handler (terzo argomento { signal }): gli handler compatibili
+    // possono interrompere le operazioni in corso. Gli handler che lo ignorano
+    // restano non interrompibili (limite documentato), ma ogni completamento
+    // tardivo viene tracciato in audit come 'late_completion' e non sostituisce
+    // l'esito gia' restituito.
+    const controller = new AbortController();
+    let motivoAbort = null;
+    const abortERisolvi = (esito) => {
       if (settled) return;
+      motivoAbort = esito.outcome;
+      try {
+        controller.abort();
+      } catch (err) {
+        /* controller gia' in stato finale */
+      }
       settled = true;
-      stats.timedOut += 1;
+      if (esito.outcome === 'timeout') stats.timedOut += 1;
+      else stats.aborted += 1;
       registry.logAudit({
         ts: new Date().toISOString(),
         tool: name,
         identity: identity && identity.id ? identity.id : 'anonimo',
-        outcome: 'timeout',
+        outcome: esito.outcome,
         durationMs: Date.now() - started
       });
-      resolve({ ok: false, outcome: 'timeout', error: `esecuzione oltre ${config.tools.executionTimeoutMs}ms` });
+      resolve(esito);
+    };
+    const timeout = setTimeout(() => {
+      abortERisolvi({
+        ok: false,
+        outcome: 'timeout',
+        error: `esecuzione oltre ${options.timeoutMs || config.tools.executionTimeoutMs}ms`
+      });
     }, options.timeoutMs || config.tools.executionTimeoutMs);
     timeout.unref();
 
+    // Abort esterno (options.signal): stessa semantica del timeout interno.
+    const onExternalAbort = () => {
+      abortERisolvi({ ok: false, outcome: 'aborted', error: 'esecuzione annullata dal chiamante' });
+    };
+    if (options.signal) {
+      if (options.signal.aborted) onExternalAbort();
+      else options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     Promise.resolve()
-      .then(() => tool.handler(args || {}, identity))
+      .then(() => tool.handler(args || {}, identity, { signal: controller.signal }))
       .then((result) => {
-        if (settled) return;
+        if (settled) {
+          // Completamento TARDIVO (Fase 18): il tool era stato dichiarato in
+          // timeout/annullato ma l'handler ha prodotto un risultato dopo. Non
+          // sostituisce l'esito e viene registrato in audit (nessun successo
+          // non tracciato dopo un fallimento dichiarato).
+          stats.lateCompletions += 1;
+          registry.logAudit({
+            ts: new Date().toISOString(),
+            tool: name,
+            identity: identity && identity.id ? identity.id : 'anonimo',
+            outcome: 'late_completion',
+            detail: `esito tardivo dopo "${motivoAbort || 'chiusura'}" (non utilizzato)`,
+            durationMs: Date.now() - started
+          });
+          return;
+        }
         settled = true;
         clearTimeout(timeout);
         let serialized;
@@ -111,7 +158,18 @@ function execute(name, args, identity, options = {}) {
         });
       })
       .catch((err) => {
-        if (settled) return;
+        if (settled) {
+          // Errore tardivo dopo timeout/abort: tracciato, non propagato.
+          stats.lateCompletions += 1;
+          registry.logAudit({
+            ts: new Date().toISOString(),
+            tool: name,
+            identity: identity && identity.id ? identity.id : 'anonimo',
+            outcome: 'late_completion',
+            detail: `errore tardivo dopo "${motivoAbort || 'chiusura'}": ${String(err && err.message ? err.message : err).slice(0, 200)}`
+          });
+          return;
+        }
         settled = true;
         clearTimeout(timeout);
         stats.failed += 1;

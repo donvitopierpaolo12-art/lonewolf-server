@@ -28,6 +28,20 @@ const PRIORITY_KEYWORDS = /urgente|critico|subito|priorita|security|sicurezza|im
 
 const plans = new Map(); // planId -> plan
 const MAX_PLANS = 100;
+const PLAN_STATUSES = ['ready', 'completed', 'failed', 'cancelled'];
+
+// Guardia di eviction (Fase 18): i piani attualmente IN ESECUZIONE non vengono
+// mai eliminati dalla capacita' massima. La guardia e' registrata dal plan
+// runner (isRunning) per evitare dipendenze circolari.
+let runningGuard = null;
+
+function setRunningGuard(fn) {
+  runningGuard = typeof fn === 'function' ? fn : null;
+}
+
+function pianoProtetto(planId) {
+  return Boolean(runningGuard && runningGuard(planId));
+}
 
 function selectAgent(description) {
   for (const { agent, pattern } of AGENT_KEYWORDS) {
@@ -140,7 +154,20 @@ function createPlan(goal) {
   const validation = validatePlan(plan);
   if (!validation.ok) return { ok: false, reason: validation.reason };
   plans.set(plan.planId, plan);
-  while (plans.size > MAX_PLANS) plans.delete(plans.keys().next().value);
+  while (plans.size > MAX_PLANS) {
+    // Eviction: salta i piani in esecuzione (guardia) e rimuove il primo
+    // piano NON protetto. Solo se TUTTI i piani sono protetti il cap puo'
+    // essere superato temporaneamente (limitato dal numero di esecuzioni
+    // concorrenti, esso stesso limitato dal lock per piano).
+    let rimossa = false;
+    for (const id of plans.keys()) {
+      if (pianoProtetto(id)) continue;
+      plans.delete(id);
+      rimossa = true;
+      break;
+    }
+    if (!rimossa) break;
+  }
   persist.saveSoon();
   eventBus.publish('agents', { scope: 'planner', action: 'plan_created', planId: plan.planId, tasks: tasks.length });
   return { ok: true, plan };
@@ -187,6 +214,13 @@ function updateTask(planId, taskId, status, { result = null, error = null } = {}
     task.error = status === 'completed' ? null : String(error || `esito "${status}"`).slice(0, 300);
     if (status === 'completed') plan.stats.completed += 1;
     else plan.stats.failed += 1;
+    if (task.status === 'failed' || task.status === 'timeout') {
+      // Cascata del fallimento (Fase 18): i dipendenti diretti e transitivi di
+      // un task fallito TERMINALMENTE non possono piu' partire: vengono chiusi
+      // come falliti, cosi' il piano raggiunge sempre uno stato concluso e non
+      // resta indefinitamente "ready" senza task eseguibili.
+      propagaFallimento(plan, task.id);
+    }
     const allDone = plan.tasks.every((t) => t.status === 'completed');
     if (allDone) plan.status = 'completed';
     else if (plan.tasks.every((t) => ['completed', 'failed', 'timeout'].includes(t.status))) plan.status = 'failed';
@@ -196,6 +230,64 @@ function updateTask(planId, taskId, status, { result = null, error = null } = {}
   }
 
   return { ok: false, reason: 'transizione non gestita' };
+}
+
+// Propagazione del fallimento ai dipendenti (BFS, diretti e transitivi).
+function propagaFallimento(plan, failedId) {
+  const coda = [failedId];
+  const visti = new Set(coda);
+  while (coda.length > 0) {
+    const id = coda.shift();
+    for (const task of plan.tasks) {
+      if (task.status !== 'pending' || !(task.dependsOn || []).includes(id)) continue;
+      task.status = 'failed';
+      task.error = `dipendenza fallita: ${id}`.slice(0, 300);
+      task.finishedAt = new Date().toISOString();
+      plan.stats.failed += 1;
+      eventBus.publish('agents', {
+        scope: 'planner',
+        action: 'task_skipped',
+        planId: plan.planId,
+        taskId: task.id,
+        reason: 'dipendenza fallita'
+      });
+      if (!visti.has(task.id)) {
+        visti.add(task.id);
+        coda.push(task.id);
+      }
+    }
+  }
+}
+
+// Cancellazione controllata (Fase 18): il piano passa allo stato TERMINALE
+// 'cancelled' e non e' piu' eseguibile. I task ancora 'running' vengono chiusi
+// come falliti con motivazione (nessun task resta bloccato in running); i
+// pending restano tali ma il piano non ripartira' mai piu'.
+function cancelPlan(planId) {
+  const plan = plans.get(String(planId || ''));
+  if (!plan) return { ok: false, reason: 'piano inesistente' };
+  if (plan.status !== 'ready') {
+    return { ok: false, reason: `piano in stato "${plan.status}": non cancellabile` };
+  }
+  let chiusi = 0;
+  for (const task of plan.tasks) {
+    if (task.status === 'running') {
+      task.status = 'failed';
+      task.error = "piano cancellato durante l'esecuzione";
+      task.finishedAt = new Date().toISOString();
+      plan.stats.failed += 1;
+      chiusi += 1;
+    }
+  }
+  plan.status = 'cancelled';
+  persist.saveSoon();
+  eventBus.publish('agents', {
+    scope: 'planner',
+    action: 'plan_cancelled',
+    planId: plan.planId,
+    runningClosed: chiusi
+  });
+  return { ok: true, planId: plan.planId, status: plan.status, runningClosed: chiusi };
 }
 
 // Recupero dei task interrotti: i task "running" fermi da piu del timeout
@@ -302,7 +394,7 @@ function restore(data) {
         attempts: Number(t.attempts) || 0
       })),
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
-      status: ['ready', 'completed', 'failed'].includes(item.status) ? item.status : 'ready',
+      status: ['ready', 'completed', 'failed', 'cancelled'].includes(item.status) ? item.status : 'ready',
       stats: {
         completed: Number(item.stats && item.stats.completed) || 0,
         failed: Number(item.stats && item.stats.failed) || 0,
@@ -312,7 +404,16 @@ function restore(data) {
   }
   // I task rimasti running durante il fermo tornano disponibili o falliscono.
   recoverInterrupted();
-  while (plans.size > MAX_PLANS) plans.delete(plans.keys().next().value);
+  while (plans.size > MAX_PLANS) {
+    let rimossa = false;
+    for (const id of plans.keys()) {
+      if (pianoProtetto(id)) continue;
+      plans.delete(id);
+      rimossa = true;
+      break;
+    }
+    if (!rimossa) break;
+  }
 }
 
 persist.registerCollector('taskPlans', collect);
@@ -322,11 +423,14 @@ module.exports = {
   createPlan,
   validatePlan,
   updateTask,
+  cancelPlan,
+  setRunningGuard,
   recoverInterrupted,
   readyTasks,
   getPlan,
   snapshot,
   collect,
   restore,
-  selectAgent
+  selectAgent,
+  PLAN_STATUSES
 };

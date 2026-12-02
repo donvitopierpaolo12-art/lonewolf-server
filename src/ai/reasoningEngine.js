@@ -137,7 +137,13 @@ async function reason(input) {
           return { ok: true };
         }
       });
-      started.attempts = call.attempts || 1;
+      // Metrica VERITIERA (Fase 18): attempts conta SOLO richieste HTTP
+      // effettive. Nessuna richiesta (API key assente o catena vuota) -> 0,
+      // non un tentativo inventato. Il fallback deterministico e' registrato
+      // come tale, senza confonderlo con tentativi di rete.
+      started.attempts = Number(call.attempts) || 0;
+      if (started.attempts === 0)
+        started.outcomes.push('nessuna richiesta HTTP effettuata (provider saltati: API key assente o catena vuota)');
       if (call.ok) {
         started.outcomes.push('validata');
         audit.provider = call.provider;
@@ -193,6 +199,36 @@ async function reason(input) {
   };
 }
 
+// Snapshot PUBBLICO (Fase 18): solo aggregati. Nessuna lezione privata,
+// nessun identificativo di sessione, nessun errore grezzo dei provider.
+// Usato da GET /api/ai/status per utenti anonimi (la dashboard pubblica lo
+// consuma); il dettaglio completo resta su GET /api/ai/status/detail (admin).
+function publicSnapshot() {
+  const pm = providerManager.snapshot();
+  return {
+    engine: 'LONEWOLF AI REASONING ENGINE',
+    mode: pm.hasProviders ? 'provider con fallback deterministico' : 'deterministico',
+    stats: { ...stats },
+    providers: {
+      hasProviders: pm.hasProviders,
+      chain: pm.chain,
+      providers: pm.providers.map((p) => ({
+        name: p.name,
+        status: p.status,
+        calls: p.calls,
+        failures: p.failures,
+        tokensIn: p.tokensIn,
+        tokensOut: p.tokensOut,
+        costUsd: p.costUsd,
+        lastLatencyMs: p.lastLatencyMs
+        // lastError deliberatamente OMESSO: puo' contenere dettagli della
+        // risposta del provider (esposizione evitata anche alla fonte).
+      })),
+      totals: pm.totals
+    }
+  };
+}
+
 function snapshot() {
   return {
     engine: 'LONEWOLF AI REASONING ENGINE',
@@ -211,4 +247,4 @@ function restoreMemory(data) {
   memory.restore(data);
 }
 
-module.exports = { reason, snapshot, plan, restoreMemory, stats };
+module.exports = { reason, snapshot, publicSnapshot, plan, restoreMemory, stats };

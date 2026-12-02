@@ -234,8 +234,11 @@ async function callProvider(provider, messages, options = {}) {
     stat.lastLatencyMs = Date.now() - started;
 
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      const err = new Error(`HTTP ${res.status} dal provider ${provider.name}: ${text.slice(0, 200)}`);
+      // Il body viene solo consumato (per rilasciare la connessione): NON viene
+      // incluso nel messaggio d'errore. lastError e' esposto via snapshot e
+      // potrebbe contenere dati riflessi o frammenti della richiesta (Fase 18).
+      await res.text().catch(() => '');
+      const err = new Error(`HTTP ${res.status} dal provider ${provider.name}`);
       err.code = 'PROVIDER_HTTP';
       throw err;
     }
@@ -302,7 +305,8 @@ async function chat(messages, options = {}) {
     return {
       ok: false,
       reason: 'nessun provider AI configurato (imposta AI_PROVIDERS e le relative API key)',
-      mode: 'nessuno'
+      mode: 'nessuno',
+      attempts: 0
     };
   }
   const requested = options.provider ? chain.filter((p) => p.name === options.provider) : chain;

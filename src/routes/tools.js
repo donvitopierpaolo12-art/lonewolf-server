@@ -69,6 +69,11 @@ router.post('/:name/execute', requireRole('operator'), async (req, res) => {
     const confirmationId = req.body && typeof req.body.confirmationId === 'string' ? req.body.confirmationId : null;
     if (!confirmationId) {
       const pendingRequest = tools.confirmations.request(name, args, req.identity);
+      if (pendingRequest.error) {
+        // Saturazione del sistema di conferme (Fase 18): fail-closed, niente
+        // creazione silenziosa oltre il cap.
+        return res.status(503).json({ success: false, error: pendingRequest.error });
+      }
       return res.status(409).json({
         success: false,
         requiresConfirmation: true,

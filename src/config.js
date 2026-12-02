@@ -314,6 +314,14 @@ const config = {
       min: 1000,
       max: 3600000
     }),
+    // Fase 18 (fail-closed): numero di fallimenti NON tracciabili (saturazione
+    // del limiter) entro adminAuthWindowMs che attiva il rifiuto globale 429
+    // delle sorgenti non tracciate su /api/security/unblock.
+    adminAuthOverflowMax: strictInt('AUTH_ADMIN_OVERFLOW_MAX', process.env.AUTH_ADMIN_OVERFLOW_MAX, {
+      def: 100,
+      min: 1,
+      max: 100000
+    }),
     maxPayloadBytes: parseMaxPayloadBytes(process.env.MAX_PAYLOAD_BYTES),
     // Vedi parseTrustProxy: 'true' -> 'loopback'; 'false' -> false; hop -> numero.
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),

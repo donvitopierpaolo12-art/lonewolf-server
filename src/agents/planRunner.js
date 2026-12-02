@@ -21,6 +21,9 @@ const eventBus = require('../events/eventBus');
 
 const executing = new Set(); // planId in esecuzione (lock)
 
+// Guardia di eviction (Fase 18): il planner non elimina mai un piano in esecuzione.
+taskPlanner.setRunningGuard((planId) => executing.has(String(planId || '')));
+
 function backoffMs(attempts) {
   return Math.min(1000, 50 * Math.pow(2, Math.max(0, attempts - 1)));
 }
@@ -69,6 +72,12 @@ async function executePlan(planId) {
         if (!started.ok) continue; // dipendenze non soddisfatte o gia avviato
         const stepTaskId = `${planId}:${task.id}`;
         const outcome = await orchestrator.runStep(stepTaskId, task.agent, task.description);
+        if (!executing.has(planId)) {
+          // Piano cancellato DURANTE l'await (Fase 18): taskPlanner.cancelPlan ha
+          // gia' chiuso il task running come fallito; nessun'altra mutazione e
+          // il ciclo termina senza sovrascrivere gli stati.
+          break;
+        }
         if (outcome.ok) {
           taskPlanner.updateTask(planId, task.id, 'completed', { result: outcome.result });
         } else {
@@ -100,13 +109,33 @@ async function executePlan(planId) {
   }
 }
 
-// Cancellazione controllata: il piano esce dal ciclo di esecuzione e viene
-// marcato fallito con motivazione; i task non avviati restano pending.
+// Cancellazione controllata (Fase 18):
+//  - piano IN ESECUZIONE: rilascia il lock (il ciclo termina) e delega a
+//    taskPlanner.cancelPlan lo stato terminale 'cancelled' e la chiusura dei
+//    task running;
+//  - piano 'ready' NON in esecuzione: cancellabile prima dell'avvio;
+//  - piano gia' concluso o inesistente: rifiutato con motivo.
+// In ogni caso un piano cancellato non puo' essere eseguito nuovamente
+// (executePlan accetta solo piani in stato 'ready').
 function cancelPlan(planId) {
-  if (!executing.has(planId)) return { ok: false, reason: 'piano non in esecuzione' };
-  executing.delete(planId);
-  eventBus.publish('agents', { scope: 'planRunner', action: 'plan_cancelled', planId });
-  return { ok: true, planId, cancelled: true };
+  const id = String(planId || '');
+  const eraInEsecuzione = executing.has(id);
+  if (eraInEsecuzione) executing.delete(id);
+  const esito = taskPlanner.cancelPlan(id);
+  if (!esito.ok) {
+    if (!eraInEsecuzione) return esito;
+    // Lock rilasciato ma piano assente dal planner (evicted): stato coerente.
+    return { ok: true, planId: id, cancelled: true, eraInEsecuzione, status: 'sconosciuto' };
+  }
+  eventBus.publish('agents', { scope: 'planRunner', action: 'plan_cancelled', planId: id, eraInEsecuzione });
+  return {
+    ok: true,
+    planId: id,
+    cancelled: true,
+    eraInEsecuzione,
+    status: esito.status,
+    runningClosed: esito.runningClosed
+  };
 }
 
 function isRunning(planId) {

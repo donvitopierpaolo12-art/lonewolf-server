@@ -14,6 +14,13 @@ function buildSnapshot() {
 }
 
 function handler(req, res) {
+  // Cap connessioni (Fase 18): oltre il limite la connessione viene rifiutata
+  // prima di allocare listener e buffer (fail-closed, HTTP 503).
+  if (!sseClients.canAccept()) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: "Troppe connessioni SSE attive: riprovare piu' tardi" }));
+    return;
+  }
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',
