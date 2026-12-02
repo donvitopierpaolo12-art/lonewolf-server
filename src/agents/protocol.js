@@ -2,12 +2,20 @@ const eventBus = require('../events/eventBus');
 
 const HANDLERS = {
   core: new Map(),
-  guard: new Map()
+  guard: new Map(),
+  analyst: new Map(),
+  developer: new Map(),
+  researcher: new Map(),
+  planner: new Map()
 };
 
 const ALLOWED = new Map([
-  ['core', new Set(['integrity_request'])],
-  ['guard', new Set(['threat_report', 'digest', 'integrity_result'])]
+  ['core', new Set(['integrity_request', 'task_assign'])],
+  ['guard', new Set(['threat_report', 'digest', 'integrity_result'])],
+  ['analyst', new Set(['task_result'])],
+  ['developer', new Set(['task_result'])],
+  ['researcher', new Set(['task_result'])],
+  ['planner', new Set(['task_result'])]
 ]);
 
 const comms = [];
