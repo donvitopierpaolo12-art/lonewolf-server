@@ -58,6 +58,20 @@ function submitReview({
     });
     return { ok: false, reason: 'un agente non puo revisionare la propria esecuzione' };
   }
+  // Il revisore deve essere un agente reale, registrato e abilitato in
+  // governance: un revisore disabilitato, revocato o inesistente non e un
+  // verificatore indipendente valido (fail-closed).
+  const governance = require('./governance'); // lazy: evita il ciclo con stateStore
+  if (!governance.isEnabled(reviewerId)) {
+    pushHistory({
+      ts: new Date().toISOString(),
+      type: 'review_denied',
+      taskId,
+      reviewerId,
+      reason: 'reviewer non disponibile o non autorizzato'
+    });
+    return { ok: false, reason: 'reviewer non disponibile o non autorizzato in governance' };
+  }
   if (!CLASSIFICATIONS.includes(classification)) {
     return { ok: false, reason: `classificazione "${classification}" non valida` };
   }
@@ -137,6 +151,26 @@ function arbitrate({ taskId, arbiterId, classification, motivation = '' }) {
   pushHistory({ ts: arbitration.ts, type: 'arbitrated', taskId, arbiterId, classification });
   persist.saveSoon();
   return { ok: true, taskId, classification };
+}
+
+// Arbitraggio AUTOMATICO da terzo agente (Fase 15.3): eseguibile solo dal
+// sistema (orchestrator, lato server) — nessun client o agente puo invocarlo
+// direttamente per influenzare il verdetto. L'arbitro deve essere un agente
+// abilitato e diverso dai reviewer in disaccordo. Il controllo amministrativo
+// (arbitrate via HTTP admin) resta disponibile e invariato.
+function agentArbitrate({ taskId, arbiterId, classification, motivation = '' }) {
+  const governance = require('./governance'); // lazy
+  if (!governance.isEnabled(arbiterId)) {
+    pushHistory({
+      ts: new Date().toISOString(),
+      type: 'arbitration_denied',
+      taskId,
+      arbiterId,
+      reason: 'arbitro non disponibile o non autorizzato'
+    });
+    return { ok: false, reason: 'arbitro non disponibile o non autorizzato in governance' };
+  }
+  return arbitrate({ taskId, arbiterId, classification, motivation });
 }
 
 function reviewsFor(taskId) {
@@ -227,4 +261,14 @@ function restore(data) {
 persist.registerCollector('crossReview', collect);
 persist.registerValidator('crossReview', (data) => Boolean(data && Array.isArray(data.reviews)));
 
-module.exports = { submitReview, verdictFor, arbitrate, reviewsFor, snapshot, collect, restore, CLASSIFICATIONS };
+module.exports = {
+  submitReview,
+  verdictFor,
+  arbitrate,
+  agentArbitrate,
+  reviewsFor,
+  snapshot,
+  collect,
+  restore,
+  CLASSIFICATIONS
+};

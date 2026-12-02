@@ -10,7 +10,7 @@ const memory = [];
 // Una lezione che contiene un segreto NON viene mai memorizzata (fail-closed).
 const SECRET_PATTERNS = [
   { name: 'api_key_assignment', regex: /\b(api[_-]?key|password|secret|token)\b\s*[:=]\s*\S{8,}/i },
-  { name: 'openai_style_key', regex: /sk-[A-Za-z0-9_-]{16,}/ },
+  { name: 'openai_style_key', regex: /sk-[A-Za-z0-9_-]{16,}/i },
   { name: 'aws_access_key', regex: /AKIA[0-9A-Z]{16}/ },
   { name: 'github_token', regex: /gh[pousr]_[A-Za-z0-9]{20,}/ },
   { name: 'private_key_block', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },

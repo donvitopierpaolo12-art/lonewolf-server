@@ -32,6 +32,18 @@ const ALLOWED = new Map([
   ['planner', new Set(['task_result'])]
 ]);
 
+// PERMESSI GRANULARI (Fase 15.1): ogni tipo di messaggio richiede un permesso
+// esplicito in governance, oltre all'abilitazione del mittente. Il mapping
+// rispecchia i permessi dichiarati in permissions.js.
+const TYPE_PERMISSIONS = new Map([
+  ['task_assign', 'assign_tasks'],
+  ['task_result', 'reply_to_core'],
+  ['threat_report', 'report_to_core'],
+  ['integrity_request', 'query_guard_integrity'],
+  ['integrity_result', 'log_activity'],
+  ['digest', 'log_activity']
+]);
+
 const comms = [];
 const seenMessageIds = new Set(); // deduplicazione (finestra)
 
@@ -78,15 +90,23 @@ function send(from, to, type, payload = {}, options = {}) {
     ts: new Date().toISOString()
   };
 
-  // Autenticazione/autorizzazione del mittente via governance: l'agente deve
-  // essere registrato, abilitato e non revocato (identita non contraffatabile:
-  // la busta e costruita lato server, mai passata dal client).
-  const govCheck = governance.isEnabled(from)
-    ? { ok: true }
-    : { ok: false, reason: 'mittente non abilitato nella governance' };
+  // Autenticazione/autorizzazione del mittente via governance con PERMESSO
+  // GRANULARE: l'agente deve essere registrato, abilitato, non revocato e avere
+  // il permesso specifico per il tipo di messaggio (assertAllowed, fail-closed;
+  // identita non contraffatabile: la busta e costruita lato server, mai
+  // passata dal client).
+  const requiredPermission = TYPE_PERMISSIONS.get(type) || 'log_activity';
+  const govCheck = governance.assertAllowed(from, requiredPermission);
   if (!govCheck.ok) {
     record(to, from, type, false, { ...envelope, reason: govCheck.reason });
     return { accepted: false, reason: govCheck.reason };
+  }
+
+  // Anche il DESTINATARIO deve essere un agente noto e abilitato: un agente
+  // disattivato o revocato non riceve messaggi.
+  if (!governance.isEnabled(to)) {
+    record(to, from, type, false, { ...envelope, reason: 'destinatario non abilitato nella governance' });
+    return { accepted: false, reason: 'destinatario non abilitato nella governance' };
   }
 
   // Deduplicazione: lo stesso message ID non puo essere consegnato due volte.
@@ -111,6 +131,20 @@ function send(from, to, type, payload = {}, options = {}) {
   if (bytes > MAX_PAYLOAD_BYTES) {
     record(to, from, type, false, { ...envelope, bytes, reason: 'payload oltre il limite' });
     return { accepted: false, reason: `payload troppo grande (${bytes} > ${MAX_PAYLOAD_BYTES} byte)` };
+  }
+
+  // Validazione strutturale del payload: oggetto piano, con taskId per i
+  // messaggi di task (anti-injection sui campi usati dal routing).
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    record(to, from, type, false, { ...envelope, reason: 'payload non conforme allo schema' });
+    return { accepted: false, reason: 'payload non conforme allo schema (oggetto richiesto)' };
+  }
+  if (
+    (type === 'task_assign' || type === 'task_result') &&
+    (typeof payload.taskId !== 'string' || payload.taskId.length === 0 || payload.taskId.length > 200)
+  ) {
+    record(to, from, type, false, { ...envelope, bytes, reason: 'taskId mancante o non valido' });
+    return { accepted: false, reason: 'payload non conforme allo schema (taskId richiesto)' };
   }
 
   const recipients = HANDLERS[to];

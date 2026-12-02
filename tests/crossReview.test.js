@@ -115,11 +115,59 @@ async function main() {
   );
   check('task mai revisionato -> unreviewed', crossReview.verdictFor('TASK-MAI-VISTO').status === 'unreviewed');
 
+  console.log('--- ARBITRAGGIO AUTOMATICO DA TERZO AGENTE (sistema) ---');
+  crossReview.submitReview({
+    taskId: 'TASK-AGENT-ARB',
+    executorId: 'analyst',
+    reviewerId: 'developer',
+    classification: 'Verified',
+    motivation: 'prima revisione positiva',
+    evidences: ['digest risultato executor']
+  });
+  crossReview.submitReview({
+    taskId: 'TASK-AGENT-ARB',
+    executorId: 'analyst',
+    reviewerId: 'guard',
+    classification: 'Unverified',
+    motivation: 'seconda revisione in disaccordo'
+  });
+  check('disaccordo tra due revisioni -> conflict', crossReview.verdictFor('TASK-AGENT-ARB').status === 'conflict');
+  const agentArb = crossReview.agentArbitrate({
+    taskId: 'TASK-AGENT-ARB',
+    arbiterId: 'researcher',
+    classification: 'Partially verified',
+    motivation: 'arbitraggio automatico del terzo agente sul risultato grezzo'
+  });
+  check('arbitraggio del terzo agente riuscito', agentArb.ok === true, agentArb.reason || '');
+  check(
+    'verdetto finale arbitrato dal terzo agente',
+    crossReview.verdictFor('TASK-AGENT-ARB').status === 'arbitrated' &&
+      crossReview.verdictFor('TASK-AGENT-ARB').arbiter === 'researcher'
+  );
+  const arbDisabled = crossReview.agentArbitrate({
+    taskId: 'TASK-AGENT-ARB-2',
+    arbiterId: 'agente-fantasma',
+    classification: 'Unverified',
+    motivation: 'arbitro inesistente'
+  });
+  check('arbitraggio con arbitro non registrato rifiutato', arbDisabled.ok === false);
+  const arbNotInConflict = crossReview.agentArbitrate({
+    taskId: 'TASK-REJ',
+    arbiterId: 'researcher',
+    classification: 'Verified',
+    motivation: 'nessun conflitto'
+  });
+  check(
+    'arbitraggio senza conflitto rifiutato',
+    arbNotInConflict.ok === false && /non richiesto/.test(arbNotInConflict.reason)
+  );
+
   console.log('--- SNAPSHOT E PERSISTENZA ---');
   const snap = crossReview.snapshot();
   check(
     'snapshot con conteggi per classificazione',
-    snap.totalReviews >= 4 && snap.byClassification.Verified === 1 && snap.openConflicts === 0
+    snap.totalReviews >= 6 && snap.byClassification.Verified === 2 && snap.openConflicts === 0,
+    `total=${snap.totalReviews} verified=${snap.byClassification.Verified}`
   );
   const persisted = crossReview.collect();
   const fresh = (() => {

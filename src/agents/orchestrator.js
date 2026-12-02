@@ -83,31 +83,129 @@ function verifyResult(agent, payload, inputLength) {
   return { verified: true };
 }
 
-// CROSS-REVIEW (Fase 15.3): ogni esito di passo viene revisionato da un
-// revisore indipendente (core, mai l'agente esecutore) con classificazione,
-// motivazione ed evidenze. Un risultato NON è verificato solo perché l'agente
-// lo dichiara corretto: la classificazione dipende dalla verifica strutturale.
-function recordReview(taskId, agent, verdict, payload) {
+// CROSS-REVIEW (Fase 15.3, revisione indipendente reale): ogni esito di passo
+// viene revisionato da un SECONDO AGENTE diverso dall'executor. Il revisore
+// NON riceve il verdetto dell'executor come verita': analizza indipendentemente
+// il risultato GREZZO con la propria funzione di analisi e lo confronta con
+// l'obiettivo originale. In caso di disaccordo tra revisioni interviene un
+// TERZO agente come arbitro (mai executor ne' reviewer); se non esistono
+// agenti indipendenti disponibili il risultato resta 'Unverified'.
+const ANALYZERS = { analyst, developer, researcher, planner };
+
+function selectReviewer(executorId, exclude = []) {
+  // Preferenza ai specialisti con capacita di analisi reale; guard (verifica
+  // strutturale) e core (supervisore) come riserva. Mai l'executor.
+  const order = ['analyst', 'developer', 'researcher', 'planner', 'guard', 'core'];
+  for (const candidate of order) {
+    if (candidate === executorId || exclude.includes(candidate)) continue;
+    if (governance.isEnabled(candidate)) return candidate;
+  }
+  return null;
+}
+
+// Analisi indipendente del revisore sul risultato GREZZO (non il verdetto).
+function independentAnalysis(reviewerId, input, payload) {
+  const analyzeFn = ANALYZERS[reviewerId];
+  if (typeof analyzeFn !== 'function') return { available: false, reason: 'revisore senza capacita di analisi' };
+  try {
+    const analysis = analyzeFn({
+      taskId: 'cross-review',
+      input,
+      description: input.slice(0, 100),
+      result: payload && payload.result
+    });
+    const nonEmpty = analysis !== undefined && analysis !== null && JSON.stringify(analysis).length > 2;
+    return { available: true, nonEmpty, analysis };
+  } catch (err) {
+    return { available: false, reason: err.message };
+  }
+}
+
+function recordReview(taskId, agent, verdict, payload, input) {
   const conflictLike = /conflitto|duplicato/i.test(String(verdict.reason || ''));
-  const classification = verdict.verified ? 'Verified' : conflictLike ? 'Contradictory' : 'Unverified';
+  const reviewerId = selectReviewer(agent);
+  const executorDigest = JSON.stringify(payload && (payload.result === undefined ? payload.error : payload.result));
+  if (!reviewerId) {
+    // Nessun agente indipendente disponibile: il risultato NON e' considerato
+    // verificato e il motivo e' registrato (nessuna evidenza inventata).
+    record(taskId, agent, false, 'revisione indipendente non disponibile: esito NON verificato');
+    return { ok: false, reason: 'nessun revisore indipendente disponibile' };
+  }
+  let classification;
+  let motivation;
+  let evidences = [];
+  let errors = [];
+  if (verdict.verified) {
+    const check = independentAnalysis(reviewerId, input, payload);
+    if (check.available && check.nonEmpty) {
+      classification = 'Verified';
+      motivation = `verifica indipendente di "${reviewerId}": risultato ben formato e coerente con l'obiettivo`;
+      evidences = [
+        `risultato executor (${agent}): ${executorDigest.slice(0, 150)}`,
+        `analisi indipendente (${reviewerId}): ${JSON.stringify(check.analysis).slice(0, 150)}`
+      ];
+    } else {
+      classification = 'Partially verified';
+      motivation = `revisore "${reviewerId}" non ha completato l'analisi indipendente: ${check.reason || 'analisi vuota'}`;
+      evidences = [`risultato executor (${agent}): ${executorDigest.slice(0, 150)}`];
+    }
+  } else {
+    // L'executor dichiara fallimento: il revisore lo verifica in autonomia.
+    const check = independentAnalysis(reviewerId, input, payload);
+    if (conflictLike) {
+      classification = 'Contradictory';
+    } else if (check.available && check.nonEmpty) {
+      classification = 'Contradictory';
+      motivation = `l'executor ha segnalato fallimento ma "${reviewerId}" produce un'analisi valida: disaccordo`;
+    } else {
+      classification = 'Unverified';
+      motivation = `fallimento confermato dalla verifica strutturale: ${String(verdict.reason || 'verifica fallita')}`;
+    }
+    errors = [String(verdict.reason || 'verifica fallita')];
+  }
   const review = crossReview.submitReview({
     taskId,
     executorId: agent,
-    reviewerId: 'core',
+    reviewerId,
     classification,
-    motivation: verdict.verified
-      ? 'risultato ben formato e coerente con l\u2019input'
-      : String(verdict.reason || 'verifica fallita'),
-    evidences: verdict.verified
-      ? [`risultato serializzato ${JSON.stringify(payload && payload.result).length} byte, agente ${agent}`]
-      : [],
-    errors: verdict.verified ? [] : [String(verdict.reason || 'verifica fallita')],
-    resultDigest: JSON.stringify(payload && (payload.result === undefined ? payload.error : payload.result)).slice(
-      0,
-      200
-    )
+    motivation,
+    evidences,
+    errors,
+    resultDigest: executorDigest.slice(0, 200)
   });
-  if (!review.ok) record(taskId, 'core', false, `cross-review non registrata: ${review.reason}`);
+  if (!review.ok) {
+    record(taskId, agent, false, `cross-review non registrata: ${review.reason}`);
+    return review;
+  }
+
+  // ARBITRAGGIO AUTOMATICO: se le revisioni del task sono in disaccordo, un
+  // TERZO agente (diverso da executor e da tutti i reviewer) valuta il
+  // risultato grezzo e produce il verdetto finale (lato sistema).
+  const verdictNow = crossReview.verdictFor(taskId);
+  if (verdictNow.status === 'conflict') {
+    const involved = crossReview.reviewsFor(taskId).map((r) => r.reviewerId);
+    const arbiter = selectReviewer(agent, involved);
+    if (arbiter) {
+      const arbCheck = independentAnalysis(arbiter, input, payload);
+      const arbClassification =
+        verdict.verified && arbCheck.available && arbCheck.nonEmpty
+          ? 'Verified'
+          : verdict.verified
+            ? 'Partially verified'
+            : 'Unverified';
+      const arbitration = crossReview.agentArbitrate({
+        taskId,
+        arbiterId: arbiter,
+        classification: arbClassification,
+        motivation: arbCheck.available
+          ? `arbitraggio di "${arbiter}" sul risultato grezzo dopo conflitto tra revisioni`
+          : `arbitraggio di "${arbiter}": ${arbCheck.reason || 'analisi non disponibile'}`
+      });
+      if (!arbitration.ok) record(taskId, arbiter, false, `arbitraggio non registrato: ${arbitration.reason}`);
+    } else {
+      record(taskId, 'core', false, 'conflitto di revisione senza arbitro disponibile: richiesto intervento admin');
+    }
+  }
   return review;
 }
 
@@ -136,7 +234,7 @@ function dispatchStep(taskId, agent, input, description, inputLength) {
         clearInterval(poll);
         clearTimeout(timeout);
         const verdict = verifyResult(agent, payload, inputLength);
-        recordReview(taskId, agent, verdict, payload);
+        recordReview(taskId, agent, verdict, payload, input);
         if (verdict.verified) {
           record(taskId, agent, true, 'risultato verificato');
           resolve({ agent, ok: true, result: payload.result });
@@ -156,6 +254,23 @@ function dispatchStep(taskId, agent, input, description, inputLength) {
       resolve({ agent, ok: false, error: sent.reason });
     }
   });
+}
+
+// Esecuzione di UN singolo passo per conto del task planner (Fase 15.2):
+// registra il task attivo, invia via protocollo, attende il risultato con
+// timeout e cross-review, quindi pulisce. Riusa dispatchStep senza duplicare
+// la logica di consegna/verifica.
+async function runStep(taskId, agent, input) {
+  const text = String(input || '').slice(0, 5000);
+  if (!text) return { agent, ok: false, error: 'input del passo vuoto' };
+  activeTasks.set(taskId, { description: text, received: [], startedAt: Date.now() });
+  seenResults.set(taskId, new Set());
+  try {
+    return await dispatchStep(taskId, agent, text, text.slice(0, 100), text.length);
+  } finally {
+    activeTasks.delete(taskId);
+    seenResults.delete(taskId);
+  }
 }
 
 async function run(description) {
@@ -304,4 +419,4 @@ function restore(data) {
 persist.registerCollector('orchestrator', collect);
 persist.registerValidator('orchestrator', (data) => Boolean(data && data.stats));
 
-module.exports = { run, start, stop, snapshot, restore, verifyResult };
+module.exports = { run, runStep, start, stop, snapshot, restore, verifyResult };

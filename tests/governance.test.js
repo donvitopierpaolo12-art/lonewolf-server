@@ -124,6 +124,56 @@ async function main() {
   );
   check('payload consegnato al gestore registrato', inbox.length === 1 && inbox[0].taskId === 'dup-test');
 
+  console.log('--- GOVERNANCE: ESCALATION E IMPERSONIFICAZIONE ---');
+  // Un agente NON puo mutare il registro (neanche su se stesso).
+  check(
+    'agente non puo disattivare un altro agente',
+    governance.setEnabled('analyst', false, { id: 'guard', role: 'sentinel' }).ok === false
+  );
+  check(
+    'agente non puo auto-elevare i propri permessi',
+    governance.setPermissions('analyst', ['assign_tasks', 'reply_to_core'], { id: 'analyst', role: 'worker' }).ok ===
+      false
+  );
+  check(
+    'permessi dell agente NON modificati dal tentativo di escalation',
+    !governance.get('analyst').permissions.includes('assign_tasks')
+  );
+  check(
+    'agente non puo revocare un altro agente',
+    governance.revoke('developer', { id: 'guard', role: 'sentinel' }).ok === false
+  );
+  check(
+    'agente non puo registrare un nuovo agente privilegiato',
+    governance.register(
+      { id: 'rogue', name: 'rogue', role: 'supervisor', permissions: ['assign_tasks'] },
+      { id: 'guard', role: 'sentinel' }
+    ).ok === false
+  );
+  check('nessun agente fantasma registrato', governance.get('rogue') === null);
+  // Mittente non registrato: identita non contraffatabile dal client.
+  const fake = protocol.send('superadmin', 'core', 'task_result', { taskId: 'x', ok: true });
+  check('mittente non registrato rifiutato', fake.accepted === false, fake.reason || '');
+  // Permesso mancante per il tipo di messaggio: analyst NON ha 'assign_tasks'.
+  const noPerm = protocol.send('analyst', 'guard', 'task_assign', { taskId: 'x' });
+  check(
+    'messaggio senza permesso granulare rifiutato',
+    noPerm.accepted === false && /permesso/.test(noPerm.reason || ''),
+    noPerm.reason || ''
+  );
+  // Il revisore disabilitato non puo firmare revisioni (fail-closed).
+  governance.setEnabled('guard', false, ADMIN);
+  const crossReview = require('../src/agents/crossReview');
+  const reviewBlocked = crossReview.submitReview({
+    taskId: 'T-gov-block',
+    executorId: 'analyst',
+    reviewerId: 'guard',
+    classification: 'Unverified',
+    motivation: 'tentativo con revisore disabilitato'
+  });
+  check('revisione con revisore disabilitato rifiutata', reviewBlocked.ok === false);
+  governance.setEnabled('guard', true, ADMIN);
+
   console.log('--- GOVERNANCE: PERSISTENZA E RIPRISTINO ---');
   const persisted = governance.collect();
   const fresh = (() => {

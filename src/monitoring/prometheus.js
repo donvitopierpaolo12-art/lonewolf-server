@@ -146,6 +146,16 @@ function render() {
         { value: plannerSnap.failed }
       ])
     );
+    sections.push(
+      line('lonewolf_task_planner_tasks_pending', 'gauge', 'Planner tasks pending', [
+        { value: (plannerSnap.byStatus && plannerSnap.byStatus.pending) || 0 }
+      ])
+    );
+    sections.push(
+      line('lonewolf_task_planner_tasks_running', 'gauge', 'Planner tasks running', [
+        { value: (plannerSnap.byStatus && plannerSnap.byStatus.running) || 0 }
+      ])
+    );
     if (plannerSnap.avgDurationMs !== null) {
       sections.push(
         line('lonewolf_task_planner_avg_duration_ms', 'gauge', 'Average task duration in ms', [
