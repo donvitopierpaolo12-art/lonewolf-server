@@ -80,7 +80,27 @@ router.post('/:name/execute', requireRole('operator'), async (req, res) => {
         ...pendingRequest
       });
     }
-    const verdict = tools.confirmations.consume(confirmationId, { tool: name, args, identity: req.identity });
+    // LIFECYCLE ATOMICO (Fase 18.1): le precondizioni di esecuzione (kill
+    // switch, tool ancora registrato e abilitato, permessi) sono verificate
+    // DENTRO il claim, nello stesso blocco sincrono che consuma
+    // l'autorizzazione. Se una precondizione fallisce PRIMA dell'avvio, la
+    // conferma NON viene consumata (niente approvazioni sprecate); dopo il
+    // claim un errore dell'esecuzione non la rende riutilizzabile.
+    const verdict = tools.confirmations.claim(confirmationId, {
+      tool: name,
+      args,
+      identity: req.identity,
+      verify: () => {
+        const attuale = tools.registry.get(name);
+        if (!attuale) return { ok: false, reason: `tool "${name}" non registrato` };
+        if (!attuale.enabled) return { ok: false, reason: `tool "${name}" disattivato` };
+        const kill = tools.killSwitch.canExecute('tools', attuale.permissions);
+        if (!kill.allowed) return { ok: false, reason: kill.reason };
+        const perm = tools.registry.checkPermission(attuale, req.identity ? req.identity.role : null);
+        if (!perm.allowed) return { ok: false, reason: perm.reason };
+        return { ok: true };
+      }
+    });
     if (!verdict.ok) {
       return res.status(403).json({ success: false, error: verdict.reason });
     }

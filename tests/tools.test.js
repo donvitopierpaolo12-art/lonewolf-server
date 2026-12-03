@@ -197,7 +197,10 @@ async function main() {
     args: { action: 'x' },
     identity: { id: 'op-1', role: 'operator' }
   });
-  check('consume dal richiedente originale riuscito', consumed.ok === true && consumed.state === 'consumed');
+  // Fase 18.1: il claim atomico marca l'autorizzazione 'claimed' (una sola
+  // volta, non piu' riutilizzabile); semantica invariata, nome dello stato
+  // aggiornato al ciclo di vita pending -> approved -> claimed.
+  check('consume dal richiedente originale riuscito', consumed.ok === true && consumed.state === 'claimed');
   check(
     'doppio consumo rifiutato',
     confirmations.consume(request.confirmationId, {
@@ -286,7 +289,7 @@ async function main() {
   check('consumi concorrenti: esattamente uno riuscito', concResults.filter((r) => r.ok === true).length === 1);
   check(
     'audit conferme registra il consumo',
-    confirmations.snapshot().history.some((h) => h.type === 'consumed' && h.id === concReq.confirmationId)
+    confirmations.snapshot().history.some((h) => h.type === 'claimed' && h.id === concReq.confirmationId)
   );
 
   // G. Confronto parametri CANONICO: l'ordine delle proprieta JSON non conta.

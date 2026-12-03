@@ -1,7 +1,7 @@
 const config = require('../config');
 const eventBus = require('../events/eventBus');
 const persist = require('../persist/stateStore');
-const { isValidIp } = require('../utils/netip');
+const { canonicalIp } = require('../utils/netip');
 
 const counters = {
   blockedRequests: 0,
@@ -12,7 +12,8 @@ const counters = {
   adminAuthFailures: 0,
   adminAuthBlocked: 0,
   adminAuthUntracked: 0,
-  adminAuthOverflowBlocks: 0
+  adminAuthOverflowBlocks: 0,
+  restoreDiscardedBlocks: 0
 };
 
 const log = [];
@@ -241,24 +242,11 @@ let cleanupTimer = null;
 //     subiscono gli stessi blocchi, nessuna via di evasione);
 //   - etichette interne non-IP (es. 'sistema') restano invariate.
 function normalizeIp(ip) {
-  let value = String(ip || '')
-    .trim()
-    .toLowerCase();
-  if (!value) return 'sconosciuta';
-  const pct = value.indexOf('%');
-  if (pct !== -1) value = value.slice(0, pct);
-  if (value.startsWith('::ffff:')) value = value.slice(7);
+  const value = canonicalIp(String(ip || ''));
   if (!value) return 'invalida';
   if (value === '::1') return '127.0.0.1';
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
-  if (v4) {
-    const canonica = v4.slice(1).every((o) => {
-      const n = Number(o);
-      return n <= 255 && String(n) === o;
-    });
-    return canonica ? `${Number(v4[1])}.${Number(v4[2])}.${Number(v4[3])}.${Number(v4[4])}` : 'invalida';
-  }
-  if (value.includes(':')) return isValidIp(value) ? value : 'invalida';
+  // IPv4-mapped ridotto all'IPv4 puro: '::ffff:10.0.0.1' === '10.0.0.1'.
+  if (value.startsWith('::ffff:')) return value.slice(7);
   return value;
 }
 
@@ -596,17 +584,50 @@ function restore(data) {
   }
   if (Array.isArray(data.blocked)) {
     const now = Date.now();
+    // RIPRISTINO SICURO (Fase 18.1): gli stessi limiti e le stesse regole di
+    // normalizzazione degli inserimenti runtime sono applicati AL RESTORE:
+    //   1. chiavi IP canonizzate (nessuna identita' duplicata per forma testuale);
+    //   2. record malformati e blocchi SCADUTI scartati;
+    //   3. duplicati dopo canonizzazione uniti (prevale il blocco con 'until'
+    //      piu' lontano: nessuna autorita' persistita puo' ACCORCIARE un blocco);
+    //   4. cap SECURITY_MAP_CAP rispettato con priorita' DETERMINISTICA: si
+    //      conservano i blocchi ATTIVI con scadenza piu' lontana; l'eventuale
+    //      scarto e' registrato nel contatore, NON e' un bypass.
+    const ripristinati = new Map();
     for (const entry of data.blocked) {
       if (!entry || typeof entry.ip !== 'string' || !Number.isFinite(entry.until)) continue;
+      const key = normalizeIp(entry.ip);
+      if (key === 'invalida' || key === 'sconosciuta') continue;
       if (entry.until <= now) continue;
-      const existing = blocked.get(entry.ip);
-      if (!existing || existing.until < entry.until) {
-        blocked.set(entry.ip, {
+      const prev = ripristinati.get(key);
+      if (!prev || prev.until < entry.until) {
+        ripristinati.set(key, {
           until: entry.until,
-          reason: String(entry.reason || 'blocco ripristinato dallo stato salvato'),
-          at: Number(entry.at) || now
+          reason: String(entry.reason || 'blocco ripristinato dallo stato salvato').slice(0, 200),
+          at: Number.isFinite(entry.at) ? entry.at : now
         });
       }
+    }
+    for (const [key, entry] of ripristinati) {
+      const existing = blocked.get(key);
+      if (!existing || existing.until < entry.until) blocked.set(key, entry);
+    }
+    // Cap GLOBALE post-merge: il limite vale sull'intera mappa (blocchi
+    // ripristinati + blocchi runtime), non per singolo batch. Se anche dopo il
+    // merge si supera il cap, politica deterministica fail-safe: si conservano
+    // i blocchi ATTIVI con scadenza piu' lontana e si scartano dalla scadenza
+    // piu' vicina (meno protezione perdita possibile, nessun bypass: il
+    // ripristino non puo' trasformare la saturazione in evasione dei blocchi).
+    if (blocked.size > SECURITY_MAP_CAP) {
+      const ordinati = [...blocked.entries()].sort((a, b) => a[1].until - b[1].until);
+      const daScartare = blocked.size - SECURITY_MAP_CAP;
+      for (let i = 0; i < daScartare; i += 1) blocked.delete(ordinati[i][0]);
+      counters.restoreDiscardedBlocks += daScartare;
+      recordEvent(
+        'restore_blocks_truncated',
+        'sistema',
+        `Ripristino oltre il cap (${SECURITY_MAP_CAP}): ${daScartare} blocchi scartati (conservati quelli con scadenza piu' lontana)`
+      );
     }
   }
   if (Array.isArray(data.log) && log.length === 0) {

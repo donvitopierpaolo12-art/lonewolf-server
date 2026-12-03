@@ -185,17 +185,25 @@ function approve(id, identity) {
   };
 }
 
-// C. consume(): usa l'autorizzazione UNA SOLA VOLTA, atomicamente.
-// Accetta solo richieste "approved" non scadute, con tool, argomenti e
-// richiedente identici alla richiesta originale. Il cambio di stato avviene in
-// modo sincrono (single-threaded, nessun await tra verifica e mutazione): due
-// consumi concorrenti non possono entrambi superare la verifica.
-function consume(id, { tool, args, identity } = {}) {
+// C. claim(): ciclo di vita ATOMICO (Fase 18.1).
+//
+//   pending -> approved -> claimed (-> esecuzione avviata)
+//
+// Il claim usa l'autorizzazione UNA SOLA VOLTA, in un unico blocco sincrono
+// (single-threaded, NESSUN await tra verifica e mutazione): le precondizioni
+// (stato, scadenza, tool, richiedente, payload canonico + callback 'verify'
+// del chiamante, es. kill switch/permessi/tool abilitato) sono TUTTE
+// verificate PRIMA di marcare 'claimed'; due richieste concorrenti non
+// possono entrambe superare la verifica. Se una precondizione fallisce,
+// l'approvazione NON viene consumata (niente sprechi di autorizzazioni
+// valide). Dopo il claim, un errore successivo dell'esecuzione NON rende
+// riutilizzabile l'autorizzazione (fail-safe, niente replay).
+function claim(id, { tool, args, identity, verify } = {}) {
   const key = String(id);
   const entry = pending.get(key);
   if (!entry) return { ok: false, reason: 'richiesta di conferma inesistente o già utilizzata' };
   if (entry.state !== 'approved') {
-    // pending: non ancora approvata; consumed/rejected/expired: non riutilizzabile.
+    // pending: non ancora approvata; claimed/rejected/expired: non riutilizzabile.
     return {
       ok: false,
       reason:
@@ -220,14 +228,38 @@ function consume(id, { tool, args, identity } = {}) {
   if (canonicalJson(args || {}) !== canonicalJson(entry.args || {})) {
     return { ok: false, reason: 'parametri non corrispondenti alla richiesta approvata' };
   }
-  // Claim atomico: stato -> consumed PRIMA di restituire il controllo. Eventuale
+  // Precondizioni finali del chiamante (kill switch, tool abilitato,
+  // permessi, registri): eseguite qui, nello STESSO blocco sincrono, PRIMA di
+  // mutare lo stato. Un fallimento qui NON consuma l'approvazione.
+  if (typeof verify === 'function') {
+    let verdict;
+    try {
+      verdict = verify();
+    } catch (err) {
+      return { ok: false, reason: `precondizioni non verificate: ${err && err.message}` };
+    }
+    if (!verdict || (typeof verdict === 'object' && verdict.ok === false)) {
+      const motivo = (verdict && verdict.reason) || 'precondizioni di esecuzione non soddisfatte';
+      pushHistory({
+        ts: now().toISOString(),
+        type: 'claim_refused',
+        id: key,
+        tool: entry.tool,
+        by: requester,
+        reason: String(motivo).slice(0, 200)
+      });
+      persist.saveSoon();
+      return { ok: false, reason: motivo };
+    }
+  }
+  // CLAIM ATOMICO: stato -> claimed PRIMA di restituire il controllo. Eventuale
   // fallimento del tool dopo il claim non riapre l'autorizzazione (fail-safe).
-  entry.state = 'consumed';
-  entry.consumedAt = now().toISOString();
+  entry.state = 'claimed';
+  entry.claimedAt = now().toISOString();
   pending.delete(key);
   pushHistory({
-    ts: entry.consumedAt,
-    type: 'consumed',
+    ts: entry.claimedAt,
+    type: 'claimed',
     id: key,
     tool: entry.tool,
     by: requester,
@@ -236,11 +268,11 @@ function consume(id, { tool, args, identity } = {}) {
   persist.saveSoon();
   return {
     ok: true,
-    state: 'consumed',
+    state: 'claimed',
     tool: entry.tool,
     args: entry.args,
     approvedBy: entry.approvedBy,
-    consumedAt: entry.consumedAt
+    claimedAt: entry.claimedAt
   };
 }
 
@@ -372,7 +404,8 @@ module.exports = {
   request,
   approve,
   confirm: approve,
-  consume,
+  claim,
+  consume: claim,
   reject,
   list,
   getState,

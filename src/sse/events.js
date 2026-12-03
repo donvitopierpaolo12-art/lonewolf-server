@@ -32,8 +32,25 @@ function handler(req, res) {
   let lastSeq = 0;
   let closed = false;
 
+  // POLITICA BACKPRESSURE (Fase 18.1), documentata e verificabile:
+  //   - client congestionato: si scrive ancora finche' writableLength resta
+  //     sotto MAX_BUFFER_BYTES (nessun blocco del bus per gli altri client);
+  //   - buffer oltre MAX_BUFFER_BYTES: il client lento viene DISCONNESSO con
+  //     procedura pulita (cleanup) e auditabile (evento 'sse_slow_client');
+  //     niente code illimitate in memoria;
+  //   - 'drain': nessuna azione necessaria, la politica e' drop-on-overflow e
+  //     ogni write successiva ricontrolla writableLength;
+  //   - evento non consegnabile/errore di scrittura: eccezione -> cleanup
+  //     (rimozione listener, timer, client) come per la disconnessione;
+  //   - disconnessione: 'close'/'error' su req e res -> cleanup (giu' presente).
   const send = (event) => {
+    if (closed) return;
     try {
+      if (res.writableLength > sseClients.MAX_BUFFER_BYTES) {
+        eventBus.publish('sse_slow_client', { bufferedBytes: res.writableLength });
+        cleanup();
+        return;
+      }
       res.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     } catch (err) {
       cleanup();
@@ -60,7 +77,13 @@ function handler(req, res) {
   eventBus.publish('sse_connect', { sseClients: connectedAt });
 
   const heartbeat = setInterval(() => {
+    if (closed) return;
     try {
+      if (res.writableLength > sseClients.MAX_BUFFER_BYTES) {
+        eventBus.publish('sse_slow_client', { bufferedBytes: res.writableLength });
+        cleanup();
+        return;
+      }
       res.write(': ping\n\n');
     } catch (err) {
       cleanup();

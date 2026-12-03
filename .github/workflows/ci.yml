@@ -46,6 +46,7 @@ jobs:
           node tests/security.test.js
           node tests/securityUnblock.test.js
           node tests/hardening.test.js
+          node tests/hardening2.test.js
           node tests/orchestrator.test.js
           node tests/governance.test.js
           node tests/crossReview.test.js

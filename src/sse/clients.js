@@ -6,8 +6,17 @@ const clients = new Set();
 // Oltre il cap la nuova connessione viene rifiutata (fail-closed).
 const MAX_CLIENTS = 200;
 
+// BACKPRESSURE (Fase 18.1): limite del buffer di scrittura PER CLIENT. Node
+// bufferizza in memoria ogni res.write() verso un socket congestionato: senza
+// limite un client lento (o malevole) che non legge puo' far crescere il
+// buffer senza tetto. Politica: oltre MAX_BUFFER_BYTES il client lento viene
+// DISCONNESSO con procedura pulita e auditabile (evento 'sse_slow_client'),
+// niente code illimitate, gli altri client non subiscono ritardi.
+const MAX_BUFFER_BYTES = 1024 * 1024; // 1 MB per client
+
 module.exports = {
   MAX_CLIENTS,
+  MAX_BUFFER_BYTES,
   canAccept() {
     return clients.size < MAX_CLIENTS;
   },
