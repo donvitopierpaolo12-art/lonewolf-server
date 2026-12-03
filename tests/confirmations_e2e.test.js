@@ -76,7 +76,11 @@ function startServer(dataDir, extra = {}) {
     });
     const started = Date.now();
     const retry = () => {
-      if (Date.now() - started > 15000) {
+      // Fase 18.2: finestra di avvio 60s. Su runner CI freddi l'avvio del
+      // server puo' superare i 15s originali (banner ONLINE stampato esattamente
+      // alla scadenza nel run 47069101376): il test falliva per timing di
+      // infrastruttura, non per difetto del server.
+      if (Date.now() - started > 60000) {
         return reject(new Error(`server non raggiungibile\n${output}`));
       }
       setTimeout(poll, 200);
