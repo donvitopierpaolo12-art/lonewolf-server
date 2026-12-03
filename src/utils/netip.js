@@ -87,11 +87,15 @@ function canonicalIp(value) {
 
   const nums = rawGroups.map((g) => parseInt(g, 16));
 
-  // IPv4-mapped (::ffff:0:0/96 con ultimi 32 bit != 0): forma ::ffff:a.b.c.d,
-  // poi ulteriormente ridotta all'IPv4 puro dalla normalizzazione di security.
+  // IPv4-mapped (::ffff:0:0/96): forma ::ffff:a.b.c.d, poi ulteriormente
+  // ridotta all'IPv4 puro dalla normalizzazione di security. ATTENZIONE
+  // (Fase 18.2): la condizione NON dipende da controlli truthy/falsy sugli
+  // ottetti — anche ::ffff:0.0.0.0 (tutti gli ottetti a zero) e' un
+  // IPv4-mapped valido e deve coincidere con '0.0.0.0', altrimenti le due
+  // forme creerebbero identita' distinte nelle mappe di sicurezza.
   const mapped =
     nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0xffff;
-  if (mapped && (nums[6] !== 0 || nums[7] !== 0)) {
+  if (mapped) {
     const a = (nums[6] >> 8) & 0xff;
     const b = nums[6] & 0xff;
     const c = (nums[7] >> 8) & 0xff;

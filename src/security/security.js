@@ -307,6 +307,13 @@ function block(ip, reason, now) {
     );
     if (!spazio) {
       counters.blocksUntracked += 1;
+      // Saturazione fail-closed (Fase 18.2): la mappa e' piena di blocchi
+      // ATTIVI, il nuovo blocco non e' registrabile. Nessun blocco attivo
+      // viene eliminato; le sorgenti NON tracciabili vengono rifiutate dal
+      // guard finche' dura la saturazione (come l'overflow del limiter
+      // admin della Fase 18): niente evasione dei blocchi tramite sorgenti
+      // non registrate.
+      attivaSaturazioneBlocchi(now);
       recordEvent('block_untracked', ip, 'Limite di blocchi attivi raggiunto: blocco non registrabile');
       return false;
     }
@@ -319,6 +326,27 @@ function block(ip, reason, now) {
   counters.blocksIssued += 1;
   recordEvent('security_block', ip, `${reason} · blocco temporaneo ${config.security.blockDurationMs / 1000}s`);
   return true;
+}
+
+// SATURAZIONE DELLA MAPPA DEI BLOCCHI (Fase 18.2): stato fail-closed
+// esplicito e documentato. Si attiva SOLO quando blocchi attivi > cap (al
+// restore o a runtime) e comporta il rifiuto 429 delle sorgenti NON presenti
+// nella mappa finche' non scade: la saturazione NON deve trasformarsi in
+// evasione di blocchi o del limiter (stessa filosofia dell'overflow del
+// limiter admin della Fase 18).
+const blockedOverflow = { activeUntil: 0 };
+
+function attivaSaturazioneBlocchi(now, until) {
+  const nuovoUntil = until || now + config.security.blockDurationMs;
+  if (nuovoUntil > blockedOverflow.activeUntil) {
+    blockedOverflow.activeUntil = nuovoUntil;
+    recordEvent(
+      'blocked_overflow_saturated',
+      'sistema',
+      `Saturazione della mappa dei blocchi (cap ${SECURITY_MAP_CAP}): sorgenti non tracciate rifiutate finche' dura la saturazione`
+    );
+  }
+  return blockedOverflow.activeUntil;
 }
 
 function observe(type, ip, detail) {
@@ -381,6 +409,26 @@ function guard(req, res, next) {
         retryAfterMs: activeBlock.until - now
       });
     }
+  }
+
+  // Saturazione fail-closed (Fase 18.2): se la mappa dei blocchi e' satura di
+  // blocchi ATTIVI (overflow attivo) e questa sorgente NON ha un blocco
+  // tracciato, la richiesta viene rifiutata PRIMA di ogni altro controllo:
+  // nessuna sorgente non tracciabile puo' operare liberamente mentre la
+  // saturazione persiste (coerente prima/durante/dopo il restore).
+  if (!adminEscape && !blocked.get(ip) && blockedOverflow.activeUntil > now) {
+    counters.blockedRequests += 1;
+    recordEvent(
+      'blocked_request',
+      ip,
+      'Richiesta rifiutata: saturazione della mappa dei blocchi (sorgente non tracciata)'
+    );
+    return res.status(429).json({
+      success: false,
+      error: 'Too Many Requests',
+      reason: 'saturazione_blocchi',
+      retryAfterMs: blockedOverflow.activeUntil - now
+    });
   }
 
   // Analisi anomalia su tutte le forme decodificate (anti double-encoding)
@@ -516,6 +564,8 @@ function snapshot() {
     adminAuthTracked: adminAuthFailures.size,
     // Fail-closed (Fase 18): stato del limiter di overflow in saturazione.
     adminAuthOverflowActive: adminAuthOverflow.blockedUntil > Date.now(),
+    // Fail-closed (Fase 18.2): saturazione della mappa dei blocchi.
+    blockedSaturated: blockedOverflow.activeUntil > Date.now(),
     blockedSources: Array.from(blocked.entries()).map(([ip, entry]) => ({
       source: maskIp(ip),
       reason: entry.reason,
@@ -621,13 +671,31 @@ function restore(data) {
     if (blocked.size > SECURITY_MAP_CAP) {
       const ordinati = [...blocked.entries()].sort((a, b) => a[1].until - b[1].until);
       const daScartare = blocked.size - SECURITY_MAP_CAP;
-      for (let i = 0; i < daScartare; i += 1) blocked.delete(ordinati[i][0]);
+      const nowTrunc = Date.now();
+      let attiviScartati = 0;
+      let ultimaScadenzaScartata = 0;
+      for (let i = 0; i < daScartare; i += 1) {
+        const scartato = ordinati[i][1];
+        if (scartato.until > nowTrunc) {
+          attiviScartati += 1;
+          if (scartato.until > ultimaScadenzaScartata) ultimaScadenzaScartata = scartato.until;
+        }
+        blocked.delete(ordinati[i][0]);
+      }
       counters.restoreDiscardedBlocks += daScartare;
       recordEvent(
         'restore_blocks_truncated',
         'sistema',
         `Ripristino oltre il cap (${SECURITY_MAP_CAP}): ${daScartare} blocchi scartati (conservati quelli con scadenza piu' lontana)`
       );
+      // CASO CRITICO fail-safe (Fase 18.2): se anche solo uno dei blocchi
+      // scartati era ancora ATTIVO, la saturazione NON deve permettere la
+      // riammissione silenziosa di quelle sorgenti: si attiva il rifiuto
+      // delle sorgenti non tracciate finche' l'ultimo blocco scartato sarebbe
+      // rimasto attivo (niente bypass di limiter o autenticazione).
+      if (attiviScartati > 0) {
+        attivaSaturazioneBlocchi(nowTrunc, ultimaScadenzaScartata);
+      }
     }
   }
   if (Array.isArray(data.log) && log.length === 0) {
@@ -677,6 +745,10 @@ function startCleanup() {
     ) {
       adminAuthOverflow.count = 0;
       adminAuthOverflow.windowStart = now;
+    }
+    // Saturazione dei blocchi (Fase 18.2): scaduta, si torna al funzionamento normale.
+    if (blockedOverflow.activeUntil && blockedOverflow.activeUntil <= now) {
+      blockedOverflow.activeUntil = 0;
     }
   }, 30000);
   if (cleanupTimer.unref) cleanupTimer.unref();
