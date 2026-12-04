@@ -162,14 +162,41 @@ function load() {
     }
   }
 
-  const payload = candidate && typeof candidate.payload === 'string' ? JSON.parse(candidate.payload) : null;
+  // Il payload interno e' parsato in PROTEZIONE (audit finale): un payload
+  // con checksum coerente ma JSON invalido (corruzione che preserva la
+  // coerenza checksum/payload, o scrittore difettoso) NON deve far lanciare
+  // load() — e quindi crashare l'avvio del server — ma degradare al verdict
+  // 'corrupt' gia' previsto dal ramo sottostante.
+  let payload = null;
+  if (candidate && typeof candidate.payload === 'string') {
+    try {
+      payload = JSON.parse(candidate.payload);
+    } catch (err) {
+      payload = null;
+    }
+  }
   const fileChecksum = candidate.checksum;
   const state = payload && typeof payload === 'object' ? payload : null;
 
   if (!state) {
+    // Stessa procedura del ramo corrupt principale: lo stato inutilizzabile
+    // viene rinominato come prova (e per non riprodurre il finding a ogni
+    // avvio); l'avvio successivo riparte pulito.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    try {
+      fs.renameSync(statePath, `${statePath}.corrupt-${stamp}`);
+      result.findings.push({
+        type: 'persist_corrupt',
+        detail: `payload dello stato assente o non valido: copia conservata in state.json.corrupt-${stamp}`
+      });
+    } catch (err) {
+      result.findings.push({
+        type: 'persist_corrupt',
+        detail: `payload dello stato assente o non valido (copia non rinominabile: ${err.message})`
+      });
+    }
     result.verdict = 'corrupt';
     lastVerdict = 'corrupt';
-    result.findings.push({ type: 'persist_corrupt', detail: 'payload dello stato assente o non valido' });
     return result;
   }
 
