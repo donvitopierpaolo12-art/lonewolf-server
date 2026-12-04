@@ -21,6 +21,7 @@
 | Chiavi API compromesse | Revoca runtime immediata (`POST /api/security/keys/revoke`, solo admin, rate-limited): la chiave revocata e rifiutata a ogni richiesta successiva, sopravvive a reload e riavvii (lista revoca persistita), mai in chiaro in log/eventi/risposte. Creazione controllata di nuove chiavi con `POST /api/security/keys/create` (solo admin; valore generato dal server con CSPRNG, mostrato UNA sola volta, conservato solo come hash SHA-256) |
 | Segreti | Solo variabili d'ambiente; mai nel codice, mai nei log, mai nelle risposte |
 | Header | Helmet CSP, nosniff, x-powered-by rimosso |
+| Esposizione di rete | Bind HTTP di default SOLO su loopback `127.0.0.1` (Fase 1-bis): senza `HOST` esplicito il server non è raggiungibile dalla LAN; un binding su tutte le interfacce richiede configurazione esplicita ed è giustificato solo dietro reverse proxy fidato |
 | Reverse proxy | `TRUST_PROXY` per derivare req.ip da X-Forwarded-For solo da hop fidati |
 
 ## Limiti noti e documentati

@@ -21,6 +21,8 @@ function check(name, condition, detail = '') {
 }
 
 const { spawn, spawnSync } = require('child_process');
+const os = require('os');
+const path = require('path');
 
 // Parser puri letti dalla configurazione reale (non enumerati ma accessibili).
 const config = require('../src/config');
@@ -328,6 +330,23 @@ check('avvio con PORT=70000 INTERROTTO (range 1-65535)', badPort.code !== 0 && /
 const goodPort = runNode("process.stdout.write(String(require('./src/config').port))", { PORT: '3000' });
 check('avvio con PORT=3000 -> 3000', goodPort.code === 0 && goodPort.out.trim() === '3000');
 
+console.log('--- HOST (Fase 1-bis: bind sicuro di default) ---');
+const hostDefault = runNode("process.stdout.write(String(require('./src/config').host))", {});
+check(
+  'HOST non configurato -> 127.0.0.1 (solo loopback, non raggiungibile dalla rete)',
+  hostDefault.code === 0 && hostDefault.out.trim() === '127.0.0.1'
+);
+const hostExplicit = runNode("process.stdout.write(String(require('./src/config').host))", { HOST: '192.168.1.50' });
+check(
+  'HOST esplicitamente configurato -> valore rispettato',
+  hostExplicit.code === 0 && hostExplicit.out.trim() === '192.168.1.50'
+);
+const hostAll = runNode("process.stdout.write(String(require('./src/config').host))", { HOST: '0.0.0.0' });
+check(
+  'HOST=0.0.0.0 esplicito -> rispettato (scelta consapevole, mai implicita)',
+  hostAll.code === 0 && hostAll.out.trim() === '0.0.0.0'
+);
+
 console.log('--- AVVIO REALE DEL SERVER (server.js) ---');
 const serverFail = spawnSync(process.execPath, ['server.js'], {
   env: { ...process.env, AI_MAX_RETRIES: '-1', PORT: '3891' },
@@ -340,6 +359,10 @@ check(
 );
 
 // Avvio con configurazione valida: il server deve rispondere e arrestarsi pulito.
+function dataDirTemp(nome) {
+  return path.join(os.tmpdir(), nome);
+}
+
 async function serverBootOk() {
   const child = spawn(process.execPath, ['server.js'], {
     env: {
@@ -347,7 +370,7 @@ async function serverBootOk() {
       AI_MAX_RETRIES: '0',
       ADMIN_TOKEN: 'lw-admin-TEST',
       PORT: '3892',
-      DATA_DIR: '/tmp/lw17-boot-config'
+      DATA_DIR: dataDirTemp('lw17-boot-config')
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -390,12 +413,71 @@ async function serverBootOk() {
   return { up, exitCode, out };
 }
 
+// Porta gia' occupata: errore GESTITO (non crash silenzioso) e messaggio chiaro.
+// Il secondo processo esce DA SOLO con errore esplicito: nessun kill necessario.
+async function portaGiaOccupata() {
+  const primo = spawn(process.execPath, ['server.js'], {
+    env: {
+      ...process.env,
+      ADMIN_TOKEN: 'lw-admin-TEST',
+      HOST: '127.0.0.1',
+      PORT: '3894',
+      DATA_DIR: dataDirTemp('lw17-porta-1')
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const su = await new Promise((resolve) => {
+    let tentativi = 0;
+    const timer = setInterval(() => {
+      tentativi += 1;
+      const http = require('http');
+      const req = http.get('http://127.0.0.1:3894/api/status', (res) => {
+        res.resume();
+        clearInterval(timer);
+        resolve(true);
+      });
+      req.on('error', () => {
+        if (tentativi > 50) {
+          clearInterval(timer);
+          resolve(false);
+        }
+      });
+    }, 100);
+  });
+  const secondo = spawnSync(process.execPath, ['server.js'], {
+    env: {
+      ...process.env,
+      ADMIN_TOKEN: 'lw-admin-TEST',
+      HOST: '127.0.0.1',
+      PORT: '3894',
+      DATA_DIR: dataDirTemp('lw17-porta-2')
+    },
+    encoding: 'utf8',
+    timeout: 20000
+  });
+  primo.kill('SIGTERM');
+  await new Promise((r) => primo.on('close', r));
+  return {
+    su,
+    codiceSecondo: secondo.status,
+    out: (secondo.stdout || '') + (secondo.stderr || '')
+  };
+}
+
 serverBootOk()
   .then(({ up, exitCode }) => {
     check(
       'server con AI_MAX_RETRIES=0 si avvia, risponde e si arresta pulito',
       up === true && exitCode === 0,
       `up=${up} exit=${exitCode}`
+    );
+    return portaGiaOccupata();
+  })
+  .then(({ su, codiceSecondo, out }) => {
+    check(
+      'porta gia occupata: il secondo processo esce con errore gestito e messaggio chiaro',
+      su === true && codiceSecondo !== 0 && /Porta 3894 gi\u00e0 in uso/.test(out),
+      `su=${su} exit=${codiceSecondo}`
     );
     console.log(`RISULTATO: ${passed} PASS, ${failed} FAIL`);
     process.exit(failed > 0 ? 1 : 0);
