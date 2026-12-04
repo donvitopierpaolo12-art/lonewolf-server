@@ -12,6 +12,8 @@
 
 const { spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { EventEmitter } = require('events');
 
 let pass = 0;
@@ -430,7 +432,7 @@ function parteB() {
     out.ultimoConservato = dopo.some((b) => b.ip === '10.9.39.15');
     console.log(JSON.stringify(out));
   `;
-  const b1 = childJson(RESTORE_EXPR, { DATA_DIR: '/tmp/lw181-restore' });
+  const b1 = childJson(RESTORE_EXPR, { DATA_DIR: path.join(os.tmpdir(), 'lw181-restore') });
   check('B1 restore sotto il limite: tutte le voci ripristinate', b1.sottoLimite === 2, String(b1.sottoLimite));
   check('B1 IPv6 equivalenti e IPv4-mapped: chiavi uniche', b1.chiaviUniche === 2, String(b1.chiaviUniche));
   check('B1 IP malformati scartati', b1.malformatiScartati === 0);
@@ -496,7 +498,7 @@ function parteB() {
       process.exit(0);
     }, 600);
   `;
-  const b1b = childJson(SAT_EXPR, { DATA_DIR: '/tmp/lw182-sat' });
+  const b1b = childJson(SAT_EXPR, { DATA_DIR: path.join(os.tmpdir(), 'lw182-sat') });
   check('B1b restore 10030 blocchi attivi: cap rispettato (10000)', b1b.size === 10000, String(b1b.size));
   check('B1b saturazione attivata (blockedSaturated)', b1b.satura === true);
   check(
@@ -535,7 +537,7 @@ function parteB() {
     console.log(JSON.stringify(out));
     process.exit(0);
   `;
-  const b1c = childJson(BLOCK_EXPR, { DATA_DIR: '/tmp/lw182-block' });
+  const b1c = childJson(BLOCK_EXPR, { DATA_DIR: path.join(os.tmpdir(), 'lw182-block') });
   check(
     'B1c mappa piena di attivi: saturazione NON attiva senza overflow',
     b1c.sizePre === 10000 && b1c.saturaPre === false,
@@ -597,7 +599,7 @@ function parteB() {
     out.autoApprovazione = c.approve(r7.confirmationId, op).ok === false;
     console.log(JSON.stringify(out));
   `;
-  const b2 = childJson(CLAIM_EXPR, { DATA_DIR: '/tmp/lw181-claim' });
+  const b2 = childJson(CLAIM_EXPR, { DATA_DIR: path.join(os.tmpdir(), 'lw181-claim') });
   check('B2 claim valido: stato claimed, una sola volta', b2.claimOk === true && b2.replay === true);
   check('B2 doppia richiesta concorrente: un solo claim', b2.concorrenza === true);
   check(
@@ -651,7 +653,7 @@ async function del(url, headers) {
 
 async function parteC() {
   console.log('--- C: E2E CONFERME + KILL SWITCH (server reale) ---');
-  const dataDir = '/tmp/lw181-e2e';
+  const dataDir = path.join(os.tmpdir(), 'lw181-e2e');
   fs.rmSync(dataDir, { recursive: true, force: true });
   const { spawn } = require('child_process');
   const server = spawn(process.execPath, ['server.js'], {

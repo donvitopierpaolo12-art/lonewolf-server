@@ -313,7 +313,10 @@ function parseMaxPayloadBytes(raw) {
 const config = {
   env: process.env.NODE_ENV || 'development',
   port: strictInt('PORT', process.env.PORT, { def: 3000, min: 1, max: 65535 }),
-  host: process.env.HOST || '0.0.0.0',
+  // BIND SICURO DI DEFAULT (Fase 1-bis): senza configurazione esplicita il
+  // server ascolta SOLO su loopback (127.0.0.1) e NON e' raggiungibile dalla
+  // rete locale. Un binding su tutte le interfacce richiede HOST esplicito.
+  host: process.env.HOST || '127.0.0.1',
   startedAt: new Date().toISOString(),
   metricsIntervalMs: strictInt('METRICS_INTERVAL_MS', process.env.METRICS_INTERVAL_MS, {
     def: 2000,

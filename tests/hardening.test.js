@@ -35,6 +35,8 @@ function check(name, condition, detail = '') {
 
 const { spawnSync, spawn } = require('child_process');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 
 // ================= PARTE A: MODULO (processo corrente) =================
 
@@ -435,7 +437,7 @@ function parteB() {
       }
     ]),
     MOCK18_KEY: 'k18',
-    DATA_DIR: '/tmp/lw18-child-provider'
+    DATA_DIR: path.join(os.tmpdir(), 'lw18-child-provider')
   });
   check(
     'B5 richiesta fallita come previsto (HTTP 500)',
@@ -526,14 +528,14 @@ async function waitReady() {
 
 async function parteC() {
   console.log('--- C: HTTP E2E — SEPARAZIONE STATUS PUBBLICO/AMMINISTRATIVO ---');
-  require('fs').rmSync('/tmp/lw18-hardening', { recursive: true, force: true });
+  require('fs').rmSync(path.join(os.tmpdir(), 'lw18-hardening'), { recursive: true, force: true });
   const server = spawn(process.execPath, ['server.js'], {
     env: {
       ...process.env,
       ADMIN_TOKEN,
       PORT: String(SERVER_PORT),
       TRUST_PROXY: 'true',
-      DATA_DIR: '/tmp/lw18-hardening',
+      DATA_DIR: path.join(os.tmpdir(), 'lw18-hardening'),
       LONEWOLF_API_KEYS: JSON.stringify({ 'viewer-key-123456': 'viewer', 'admin-key-1234567': 'admin' })
     },
     stdio: ['ignore', 'pipe', 'pipe']

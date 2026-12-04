@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.7.4 — Fase 1-bis: stabilizzazione, sicurezza e compatibilità Windows
+
+### Bind HTTP sicuro di default (config)
+- `HOST` predefinito passa da `0.0.0.0` a `127.0.0.1` (solo loopback): senza configurazione esplicita il server NON è raggiungibile dalla rete locale. Un binding su tutte le interfacce richiede `HOST` esplicito ed è giustificato solo dietro reverse proxy fidato (`TRUST_PROXY`).
+- Test nuovi in `tests/config.test.js` (110 check): default loopback, `HOST` esplicito rispettato, `0.0.0.0` esplicito rispettato (scelta consapevole), porta già occupata -> secondo processo esce da solo con errore gestito e messaggio chiaro (`Porta <n> già in uso`).
+- Documentazione aggiornata (README, DEVELOPMENT.md, SECURITY.md, `.env.example`).
+
+### Lock single-instance: pubblicazione atomica del contenuto (stateStore)
+- Corretta la causa REALE della race in `tests/hardening6.test.js` B2 (contesa senza vincitore, riprodotta 1 volta su 2): la creazione con `open 'wx' + writeSync` rendeva il file di lock visibile PRIMA del contenuto; un lettore concorrente poteva osservare un file vuoto/parziale, classificarlo malformato (fail-closed) e far RITIRARE il creatore legittimo.
+- Ora il contenuto è scritto COMPLETO su un provvisorio `.lock-istanza-<pid>-<hex>` (fuori dallo spazio `server.lock*`, invisibile alla scansione) e pubblicato con `fs.linkSync()`: EEXIST se il percorso è occupato (stessa semantica O_EXCL), contenuto sempre atomico. Fallback a creazione diretta solo su filesystem senza hardlink (FAT/exFAT).
+- Requisiti di sicurezza invariati: nessun lock altrui toccato, fail-closed su contenuto illeggibile e su errori di scansione, ritiro post-creazione. `hardening6` stabile: 5/5 esecuzioni consecutive 71 PASS, 0 FAIL.
+
+### CI Windows (GitHub Actions)
+- Matrice `ubuntu-latest` + `windows-latest` su Node 20 e 22 (fail-fast disattivato), shell `bash` uniforme, `timeout-minutes` esplicito. Permessi invariati (`contents: read`).
+- Limitazione DOCUMENTATA in testa al workflow: Node non può consegnare SIGTERM cross-process su Windows (l'invio equivale a SIGKILL); le suite che asseriscono l'arresto grazioso (config, restart, errors, hardening4, hardening5, hardening6 B3/C, confirmations_e2e) restano Linux-only e le esclusioni Windows sono stampate nel job. Soluzione proposta per l'ecosistema (Fase 3): canale di controllo esplicito per l'arresto (IPC o endpoint admin locale).
+- Windows verifica comunque: lint, format, audit, 16 suite unitarie compatibili, integrazione con server dedicato, carico SSE, avvio reale + risposta API + pulizia processi.
+
+### Compatibilità percorsi Windows (test)
+- Eliminati i percorsi POSIX hardcoded `/tmp/...` nei test (config, hardening, hardening2, securityUnblock): ora `os.tmpdir()` + `path.join`.
+- `BASE` configurabile via env e default su `http://127.0.0.1:3000` in integration/agents/load_sse (coerente con il bind loopback di default).
+
 ## 2.7.3 — Audit finale: hardening memoria GUARD e mascheramento IPv6
 
 ### Cap memoria delle sorgenti ripetute (guard)

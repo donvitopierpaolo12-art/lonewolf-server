@@ -31,6 +31,7 @@ Vedi [DEVELOPMENT.md](DEVELOPMENT.md) per l'elenco completo. Principali:
 | Variabile | Default | Descrizione |
 | --------- | ------- | ----------- |
 | `PORT` | `3000` | Porta HTTP |
+| `HOST` | `127.0.0.1` | Bind HTTP: solo loopback di default (il server NON è raggiungibile dalla rete); impostare esplicitamente `0.0.0.0` solo dietro reverse proxy fidato |
 | `ADMIN_TOKEN` | nessuno | Abilita endpoint admin (ruolo admin) |
 | `LONEWOLF_API_KEYS` | nessuno | JSON `{"chiave":"viewer|operator|admin"}` |
 | `AI_PROVIDERS` | `[]` | JSON array di provider (baseUrl, model, apiKeyEnv, costi) |

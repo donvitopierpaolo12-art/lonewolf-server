@@ -10,12 +10,40 @@ on:
 permissions:
   contents: read
 
+# LONEWOLF SERVER esegue su Windows (target primario): la matrice verifica
+# Ubuntu E Windows su Node 20 e 22 (Fase 1-bis).
+#
+# LIMITAZIONE DOCUMENTATA (Fase 1-bis) — arresto grazioso su Windows:
+# Node non puo' consegnare SIGTERM a un processo diverso su Windows: l'invio
+# termina il processo in modo immediato (equivalente SIGKILL) e i gestori di
+# arresto controllato (SIGINT/SIGTERM in server.js) NON vengono eseguiti.
+# Le suite che ASSERISCONO l'arresto grazioso tramite segnale cross-process
+# (exit 0, lock rilasciato, stato finale scritto) NON sono verificabili su
+# Windows e restano quindi Linux-only:
+#   - config.test.js            (asserisce exitCode === 0 dopo SIGTERM)
+#   - restart.test.js           (persistenza a shutdown via SIGTERM)
+#   - errors.test.js            (server figli fermati via SIGTERM)
+#   - hardening4.test.js        (riavvii con persistenza a shutdown)
+#   - hardening5.test.js        (arresto controllato e lock a shutdown)
+#   - hardening6.test.js        (sezioni B3/C: exit 0 e lock dopo SIGTERM)
+#   - confirmations_e2e.test.js (riavvii con stop via SIGTERM)
+# Soluzione corretta proposta per l'ecosistema (Fase 3): canale di controllo
+# esplicito per l'arresto (IPC con processo padre o endpoint admin locale),
+# cosi' l'arresto grazioso diventa verificabile su TUTTE le piattaforme.
+
 jobs:
   quality:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         node: [20, 22]
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +64,10 @@ jobs:
       - name: Audit dipendenze (critiche bloccanti)
         run: npm audit --audit-level=critical
 
-      - name: Test unitari
+      # Test unitari COMPLETI su Linux (incluse le suite con asserzioni di
+      # arresto grazioso via SIGTERM, verificabili solo qui).
+      - name: Test unitari (Linux, suite completa)
+        if: runner.os == 'Linux'
         run: |
           node tests/tools.test.js
           node tests/ai.test.js
@@ -59,24 +90,52 @@ jobs:
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
 
+      # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
+      # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).
+      # Le esclusioni sono una decisione documentata, NON un silenzamento:
+      # ogni suite esclusa continua a essere eseguita dai job Linux.
+      - name: Test unitari (Windows, suite compatibili)
+        if: runner.os == 'Windows'
+        run: |
+          node tests/tools.test.js
+          node tests/ai.test.js
+          node tests/aiProvider.test.js
+          node tests/aiReasoningRetry.test.js
+          node tests/security.test.js
+          node tests/securityUnblock.test.js
+          node tests/hardening.test.js
+          node tests/hardening2.test.js
+          node tests/hardening3.test.js
+          node tests/audit.test.js
+          node tests/orchestrator.test.js
+          node tests/governance.test.js
+          node tests/crossReview.test.js
+          node tests/taskPlanner.test.js
+          node tests/planRunner.test.js
+          node tests/intelligence_chain.test.js
+
       - name: Test integrazione (server dedicato)
         env:
           ADMIN_TOKEN: lw-admin-TEST
           PORT: '3000'
+          BASE: http://127.0.0.1:3000
         # node server.js direttamente (non npm start): il kill deve colpire il PID
         # del processo node, non quello di npm che non propaga il segnale al figlio.
+        # URL su 127.0.0.1 (Fase 1-bis): il bind di default e' solo loopback.
         run: |
           DATA_DIR="$RUNNER_TEMP/lonewolf-integration" node server.js &
           SERVER_PID=$!
-          node tests/wait_for_server.js http://localhost:3000/api/status 30000
+          node tests/wait_for_server.js http://127.0.0.1:3000/api/status 30000
           ADMIN_TOKEN=lw-admin-TEST node tests/integration.test.js
           ADMIN_TOKEN=lw-admin-TEST node tests/agents.test.js
           kill $SERVER_PID || true
 
       - name: Test E2E conferme ToolPlus (server autonomi, scenari A-F)
+        if: runner.os == 'Linux'
         run: node tests/confirmations_e2e.test.js
 
       - name: Test persistenza e recovery (server autonomi)
+        if: runner.os == 'Linux'
         run: |
           node tests/restart.test.js
           node tests/errors.test.js
@@ -88,15 +147,33 @@ jobs:
         run: |
           DATA_DIR="$RUNNER_TEMP/lonewolf-load" node server.js &
           SERVER_PID=$!
-          node tests/wait_for_server.js http://localhost:3000/api/status 30000
+          node tests/wait_for_server.js http://127.0.0.1:3000/api/status 30000
           node tests/load_sse.test.js
           kill $SERVER_PID || true
 
-      - name: Verifica avvio e arresto controllato
+      # Verifica di AVVIO e ARRESTO CONTROLLATO: solo Linux, perche' il
+      # "wait" dopo SIGTERM asserisce l'arresto grazioso (exit via gestore
+      # segnale), non consegnabile su Windows (vedi LIMITAZIONE DOCUMENTATA).
+      - name: Verifica avvio e arresto controllato (Linux)
+        if: runner.os == 'Linux'
         run: |
           DATA_DIR="$RUNNER_TEMP/lonewolf-boot" ADMIN_TOKEN=lw-admin-TEST PORT=3210 node server.js &
           SERVER_PID=$!
-          node tests/wait_for_server.js http://localhost:3210/api/status 30000
+          node tests/wait_for_server.js http://127.0.0.1:3210/api/status 30000
           kill -TERM $SERVER_PID
           wait $SERVER_PID
           echo "Avvio e arresto controllato OK"
+
+      # Su Windows si verifica l'AVVIO reale e la risposta delle API locali,
+      # poi l'arresto forzato (l'unico consegnabile cross-process) con
+      # pulizia esplicita dei processi residui.
+      - name: Verifica avvio su Windows e pulizia processi
+        if: runner.os == 'Windows'
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-boot" ADMIN_TOKEN=lw-admin-TEST PORT=3210 node server.js &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://127.0.0.1:3210/api/status 30000
+          node -e "fetch('http://127.0.0.1:3210/api/status').then(r=>r.json()).then(j=>{if(j.status!=='online')process.exit(1)}).catch(()=>process.exit(1))"
+          kill -9 $SERVER_PID || true
+          echo "Avvio Windows OK (arresto grazioso non verificabile: vedere LIMITAZIONE DOCUMENTATA)"
+          taskkill //F //IM node.exe || true

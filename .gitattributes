@@ -1,0 +1,6 @@
+# Normalizzazione dei fine riga (Fase 1-bis, compatibilità Windows).
+# I runner Windows e gli editor con core.autocrlf=true convertivano i sorgenti
+# in CRLF nel working tree, facendo fallire `prettier --check` (endOfLine: lf).
+# Con eol=lf i file di testo usano LF su OGNI piattaforma (Linux e Windows);
+# i file binari rilevati da git restano invariati (text=auto).
+* text=auto eol=lf
