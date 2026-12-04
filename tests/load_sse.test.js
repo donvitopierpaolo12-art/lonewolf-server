@@ -1,4 +1,4 @@
-const BASE = 'http://localhost:3000';
+const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function get(path, headers = {}) {

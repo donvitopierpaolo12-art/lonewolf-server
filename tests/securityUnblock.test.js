@@ -34,6 +34,8 @@ function check(name, condition, detail = '') {
 
 const { spawn, spawnSync } = require('child_process');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 
 // ============ PARTE A: TEST A LIVELLO MODULO (processi figli) ============
 
@@ -342,7 +344,7 @@ async function main() {
       ADMIN_TOKEN,
       PORT: String(SERVER_PORT),
       TRUST_PROXY: 'true',
-      DATA_DIR: '/tmp/lw172-unblock',
+      DATA_DIR: path.join(os.tmpdir(), 'lw172-unblock'),
       AUTH_ADMIN_MAX_FAILURES: '3',
       AUTH_ADMIN_BLOCK_MS: '2000',
       AUTH_ADMIN_WINDOW_MS: '60000'
