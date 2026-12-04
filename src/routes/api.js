@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const config = require('../config');
 const agents = require('../agents');
-const { requireRole, revokeKey, reloadKeys, keysSnapshot } = require('../auth/auth');
+const { requireRole, revokeKey, reloadKeys, createKey, keysSnapshot } = require('../auth/auth');
 const metrics = require('../metrics/metrics');
 const security = require('../security/security');
 const sse = require('../sse/events');
@@ -185,6 +185,20 @@ router.post('/security/unblock', (req, res) => {
 // identita' (mutationLimit in requireRole). Le risposte contengono solo id
 // pubblici (prefisso hash) e conteggi: nessuna chiave in chiaro mai.
 // ============================================================
+// CREAZIONE DI CHIAVI (Fase 20): endpoint NON pubblico, admin only (RBAC +
+// autenticazione + limiter di mutazione). Il valore in chiaro generato dal
+// server viene restituito SOLO in questa risposta (unica occasione per
+// salvarlo): da qui in avanti esiste solo l'hash. Negli audit log solo l'id
+// pubblico.
+router.post('/security/keys/create', requireRole('admin'), (req, res) => {
+  const ruolo = typeof req.body.role === 'string' ? req.body.role.trim() : '';
+  const esito = createKey(ruolo);
+  if (!esito.ok) {
+    return res.status(400).json({ success: false, error: esito.reason });
+  }
+  res.json({ success: true, id: esito.id, role: esito.role, key: esito.key });
+});
+
 router.post('/security/keys/reload', requireRole('admin'), (req, res) => {
   const esito = reloadKeys();
   if (!esito.ok) {

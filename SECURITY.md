@@ -16,18 +16,18 @@
 | Auto-approvazione delle conferme | Controllo ruolo admin nel livello di servizio `approve()`/`reject()` (fail-closed, prima della verifica di esistenza); approvazione e consumo separati; il richiedente non puo auto-approvare le proprie operazioni |
 | Riutilizzo di un'autorizzazione | Stati `pending -> approved -> consumed` senza transizioni inverse; consumo atomico con verifica di tool, parametri e richiedente; doppio consumo e consumi concorrenti rifiutati |
 | Manipolazione della configurazione | `AI_MAX_SESSIONS` validata in modo rigoroso all'avvio (intero in [1, 10000], default 200): un valore non valido interrompe l'avvio con errore chiaro, nessun fallback silenzioso |
-| Tamper dei log | Catena SHA-256 + ancora esterna su file separato + verifica al load |
+| Tamper dei log | Catena SHA-256 + ancora esterna su file separato + verifica al load; con `PERSIST_HMAC_KEY` anche l'ancora e' firmata HMAC-SHA256 (Fase 20) |
 | Manipolazione dello stato persistito | Autenticazione HMAC-SHA256 opzionale (`PERSIST_HMAC_KEY`): il checksum da solo non basta piu; HMAC alterato/errato o file legacy senza HMAC con chiave configurata -> verdict `tamper`, quarantena e nessun dato ripristinato. Nessun downgrade automatico HMAC->checksum; migrazione legacy solo con flag esplicito `PERSIST_HMAC_MIGRATE=legacy`; rotazione con `PERSIST_HMAC_KEY_PREVIOUS` |
-| Chiavi API compromesse | Revoca runtime immediata (`POST /api/security/keys/revoke`, solo admin, rate-limited): la chiave revocata e rifiutata a ogni richiesta successiva, sopravvive a reload e riavvii (lista revoca persistita), mai in chiaro in log/eventi/risposte |
+| Chiavi API compromesse | Revoca runtime immediata (`POST /api/security/keys/revoke`, solo admin, rate-limited): la chiave revocata e rifiutata a ogni richiesta successiva, sopravvive a reload e riavvii (lista revoca persistita), mai in chiaro in log/eventi/risposte. Creazione controllata di nuove chiavi con `POST /api/security/keys/create` (solo admin; valore generato dal server con CSPRNG, mostrato UNA sola volta, conservato solo come hash SHA-256) |
 | Segreti | Solo variabili d'ambiente; mai nel codice, mai nei log, mai nelle risposte |
 | Header | Helmet CSP, nosniff, x-powered-by rimosso |
 | Reverse proxy | `TRUST_PROXY` per derivare req.ip da X-Forwarded-For solo da hop fidati |
 
 ## Limiti noti e documentati
 
-1. **Ancora esterna nello stesso processo**: un attaccante con accesso completo al filesystem puo riscrivere checksum e ancora. Con `PERSIST_HMAC_KEY` configurata lo stato e'autenticato con una chiave esterna al file: la sola riscrittura di checksum e ancora NON basta piu a far accettare uno stato manomesso (la chiave HMAC non vive nel DATA_DIR). La protezione completa richiede comunque storage esterno per l'ancora (fuori scope).
+1. **Ancora esterna nello stesso processo (aggiornato Fase 20)**: con `PERSIST_HMAC_KEY` configurata lo stato E l'ancora esterna sono autenticati con HMAC-SHA256 (chiave esterna ai file, confronto timing-safe): la sola riscrittura di checksum, stato e ancora NON basta piu a far accettare un perimetro fabbricato. Ancore legacy senza firma accettate solo come migrazione segnalata; firma alterata o chiave errata -> `tamper`. La protezione completa contro un attaccante che possiede ANCHE la chiave richiede storage/HSM esterno (fuori scope).
 2. **Sandbox dei tool**: i tool built-in operano solo su stato in memoria; un tool futuro con effetti esterni richiedera sandbox dedicata.
-3. **Rate limiting in memoria**: non distribuito; con piu istanze serve uno store condiviso.
+3. **Rate limiting in memoria**: non distribuito; con piu istanze serve uno store condiviso. Il server e' SINGLE-INSTANCE per `DATA_DIR` (lock `server.lock` con pid e recupero dei lock stantii): avvii concorrenti sullo stesso DATA_DIR vengono rifiutati con errore esplicito.
 4. **CORS**: disattivato di default; abilitare solo con origin espliciti.
 
 ## Segnalazione
@@ -42,6 +42,18 @@ Vulnerabilita: aprire una issue privata o contattare il maintainer. Non aprire i
 - `PERSIST_HMAC_REQUIRED=true`: chiave assente -> il server parte in modalita degradata senza ripristinare NE scrivere stati non autenticabili (fail-closed).
 - Rotazione: impostare la nuova `PERSIST_HMAC_KEY` e la vecchia come `PERSIST_HMAC_KEY_PREVIOUS`; gli stati firmati con la vecchia chiave sono accettati (con evento) e il primo salvataggio completa la rotazione; poi rimuovere `_PREVIOUS`.
 - Recovery operativo: file in quarantena `*.suspect-*`/`*.corrupt-*` conservano le prove; NON vengono mai sovrascritti (suffisso progressivo) e il file originale resta al suo posto se la rinomina fallisce.
+
+## Ancora esterna firmata HMAC (Fase 20)
+
+- Con `PERSIST_HMAC_KEY` configurata, l'ancora esterna (`anchor.json`) viene firmata con HMAC-SHA256 del canone `{seq, hash, stateChecksum, savedAt}` con la STESSA chiave dello stato (mai nel file, mai nei log; confronto sempre timing-safe).
+- Verifica al load: firma valida -> verdict normale; firma alterata/errata o di tipo errato -> verdict `tamper` + quarantena `state.json.suspect-*` + guard bloccato; ancora senza firma (formato pre-Fase 20) -> accettata SOLO come migrazione segnalata (finding esplicito) e ri-firmata al primo salvataggio; firma con `PERSIST_HMAC_KEY_PREVIOUS` -> accettata per la rotazione con evento.
+- Ordine di scrittura in `save()`: PRIMA l'ancora firmata, POI lo stato (con fsync): dopo un crash l'abbinamento resta coerente (mai stato nuovo con ancora vecchia).
+- **Nessun downgrade**: un'ancora firmata letta senza chiave -> `tamper` (fail-closed); nessuna modalita che accetti silenziosamente dati non autenticati.
+
+## Istanza singola (Fase 20)
+
+- Un solo processo per `DATA_DIR`: il lock `server.lock` e creato con `O_EXCL`; un secondo avvio concorrente esce con errore esplicito (`istanza gia in uso (pid ...)`) prima di toccare lo stato.
+- Crash-safety: il lock contiene il pid del possessore; se quel processo non e piu vivo il lock stantio viene reclamato automaticamente (i riavvii non restano mai bloccati). Con `DATA_DIR` inutilizzabile il lock viene saltato (il server gira gia in modalita degradata senza persistenza).
 
 ## Revoca runtime delle chiavi API (Fase 19)
 

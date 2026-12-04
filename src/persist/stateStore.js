@@ -103,6 +103,77 @@ function quarantaFile(source, tipo) {
   }
 }
 
+// ============================================================
+// ISTANZA SINGOLA (Fase 20): il design del server e' SINGLE-INSTANCE per
+// DATA_DIR (rate limiting, revoca delle chiavi e stato runtime vivono nella
+// memoria di processo). Un file di lock creato con O_EXCL impedisce avvii
+// concorrenti sullo stesso DATA_DIR, che sarebbero due scrittori sullo stesso
+// stato. Crash-safety: il lock contiene il pid del possessore; se quel processo
+// non e' piu' vivo (crash senza cleanup) il lock STANTIO viene reclamato invece
+// di bloccare per sempre i riavvii. Con DATA_DIR inutilizzabile il lock viene
+// SALTATO: il server gira gia' in modalita' degradata senza persistenza.
+// ============================================================
+const lockIstanzaPath = path.join(config.persist.dir, 'server.lock');
+
+function acquisisciLockIstanza() {
+  if (!ensureDir()) return { ok: true, saltato: 'DATA_DIR inutilizzabile: lock non applicabile' };
+  for (let tentativo = 0; tentativo < 2; tentativo += 1) {
+    try {
+      const fd = fs.openSync(lockIstanzaPath, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, bootId: eventBus.bootId, at: new Date().toISOString() }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      return { ok: true };
+    } catch (err) {
+      if (err.code !== 'EEXIST') {
+        return { ok: true, saltato: `lock non scrivibile (${err.message}): nessun blocco` };
+      }
+      let possessore = null;
+      try {
+        possessore = JSON.parse(fs.readFileSync(lockIstanzaPath, 'utf8'));
+      } catch (_) {
+        possessore = null;
+      }
+      const pidValido = possessore && Number.isInteger(possessore.pid) && possessore.pid > 0;
+      if (pidValido && possessore.pid !== process.pid) {
+        let vivo = true;
+        try {
+          process.kill(possessore.pid, 0);
+        } catch (e) {
+          vivo = e.code === 'EPERM';
+        }
+        if (vivo) {
+          return { ok: false, reason: `istanza già in uso (pid ${possessore.pid}) su ${config.persist.dir}` };
+        }
+      }
+      // Lock stantio (possessore morto o lock illeggibile): si riconquista.
+      try {
+        fs.unlinkSync(lockIstanzaPath);
+      } catch (_) {
+        return { ok: false, reason: `istanza già in uso: lock non eliminabile (${lockIstanzaPath})` };
+      }
+    }
+  }
+  return { ok: false, reason: `istanza già in uso: impossibile reclamare il lock (${lockIstanzaPath})` };
+}
+
+function rilasciaLockIstanza() {
+  try {
+    const contenuto = JSON.parse(fs.readFileSync(lockIstanzaPath, 'utf8'));
+    if (contenuto && contenuto.pid !== process.pid) return false;
+  } catch (err) {
+    if (err.code === 'ENOENT') return false;
+  }
+  try {
+    fs.unlinkSync(lockIstanzaPath);
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
 function registerCollector(name, fn) {
   collectors.set(name, fn);
 }
@@ -180,6 +251,59 @@ function fsyncDir(dir) {
 function findAnchorInChain(anchor, registry) {
   if (!Array.isArray(registry)) return false;
   return registry.some((entry) => entry && entry.seq === anchor.seq && entry.hash === anchor.hash);
+}
+
+// ============================================================
+// AUTENTICAZIONE HMAC DELL'ANCORA ESTERNA (Fase 20): l'ancora e' l'ultimo
+// elemento che un attaccante con accesso al disco puo' riscrivere per
+// fabbricare una catena coerente (state.json + anchor.json + checksum).
+// Con PERSIST_HMAC_KEY configurata l'ancora viene firmata con HMAC-SHA256
+// del CANONE (seq, hash, stateChecksum, savedAt: nessun campo libero),
+// usando la STESSA chiave esterna dello stato, mai persistita ne' loggata.
+// Confronto SEMPRE timing-safe. ANCORA LEGACY (senza firma, e' il formato
+// pre-Fase 20): accettata solo come DOWNGRADE SEGNALATO (finding esplicito,
+// il prossimo salvataggio la ri-firma): e' il percorso di migrazione degli
+// stati esistenti, che NON vengono persi. Un'ancora con firma INVALIDA
+// invece e' manomissione -> verdict 'tamper', nessun ripristino.
+// ============================================================
+function canoneAncora(anchor) {
+  return JSON.stringify({
+    seq: anchor.seq,
+    hash: anchor.hash,
+    stateChecksum: anchor.stateChecksum,
+    savedAt: anchor.savedAt
+  });
+}
+
+function hmacAncoraDi(anchor, chiave) {
+  return hmacDi(canoneAncora(anchor), chiave);
+}
+
+function ancoraFirmataCon(anchor, chiave) {
+  return confrontoSicuroHex(hmacAncoraDi(anchor, chiave), anchor.hmac);
+}
+
+function verificaAncoraEsterna(anchor, fileChecksum, registry, findings) {
+  if (anchor.hmac === undefined || anchor.hmac === null) {
+    findings.push({
+      type: 'persist_incomplete',
+      detail:
+        'ancora esterna legacy senza firma HMAC (formato pre-Fase 20): accettata come migrazione segnalata, il prossimo salvataggio la firma'
+    });
+    return true;
+  }
+  if (typeof anchor.hmac !== 'string') return false;
+  if (hmacDisponibile() && ancoraFirmataCon(anchor, config.persist.hmacKey.value)) return true;
+  const precedente = config.persist.hmacKeyPrevious;
+  if (precedente && precedente.value && ancoraFirmataCon(anchor, precedente.value)) {
+    findings.push({
+      type: 'persist_incomplete',
+      detail:
+        'ancora esterna firmata con la chiave HMAC precedente: accettata per la rotazione, il prossimo salvataggio la ri-firma'
+    });
+    return true;
+  }
+  return false;
 }
 
 function load() {
@@ -402,6 +526,16 @@ function load() {
           };
           result.findings.push(tamperFinding);
         }
+      } else if (!verificaAncoraEsterna(anchor, fileChecksum, data.guard.registry, result.findings)) {
+        // Fase 20: ancora firmata ma firma non verificabile con le chiavi
+        // configurate = manomissione o chiave sbagliata: nessun ripristino.
+        verdict = 'tamper';
+        tamperFinding = {
+          type: 'persist_tamper',
+          detail:
+            "firma HMAC dell'ancora esterna non valida (manomissione o chiave errata): il registro viene bloccato in modalita' sicura"
+        };
+        result.findings.push(tamperFinding);
       } else {
         const head = data.guard.registry[0];
         if (anchor.seq === head.seq && anchor.hash === head.hash) {
@@ -475,14 +609,26 @@ function save() {
   }
   const { payload, checksum } = buildState();
   const anchor = { ...protocol.currentAnchor(), stateChecksum: checksum, savedAt: new Date().toISOString() };
+  if (hmacDisponibile()) {
+    // Fase 20: l'ancora esterna viene firmata con la stessa chiave dello
+    // stato: senza firma un attaccante che riscrive anchor.json fabbricherebbe
+    // un perimetro "coerente". La firma copre il canone (seq, hash,
+    // stateChecksum, savedAt) con confronto timing-safe al load.
+    anchor.hmac = hmacAncoraDi(anchor, config.persist.hmacKey.value);
+  }
   try {
     const busto = { checksum, payload };
     if (hmacDisponibile()) {
       // La chiave non entra mai nel file: solo il digest HMAC del payload.
       busto.hmac = hmacDi(payload, config.persist.hmacKey.value);
     }
-    writeAtomic(statePath, JSON.stringify(busto));
+    // Ordine di scrittura (Fase 20): PRIMA l'ancora firmata, POI lo stato. Se
+    // il processo muore in mezzo restano coerenti: o (ancora vecchia, stato
+    // vecchio), o (ancora nuova, stato vecchio, verdict 'incomplete' tramite
+    // la catena), o (ancora nuova, stato nuovo). Mai (stato nuovo, ancora
+    // vecchia), che il load accetterebbe come "incomplete" perdendo la verifica.
     writeAtomic(anchorPath, JSON.stringify(anchor));
+    writeAtomic(statePath, JSON.stringify(busto));
     fsyncDir(config.persist.dir);
     lastSavedAt = new Date().toISOString();
     return true;
@@ -542,3 +688,7 @@ module.exports = { load, save, saveSoon, saveNow, start, stop, registerCollector
 // Funzioni esposte per i TEST (non enumerate: non fanno parte dell'API pubblica).
 Object.defineProperty(module.exports, 'quarantaFile', { value: quarantaFile, enumerable: false });
 Object.defineProperty(module.exports, 'hmacDi', { value: hmacDi, enumerable: false });
+Object.defineProperty(module.exports, 'hmacAncoraDi', { value: hmacAncoraDi, enumerable: false });
+Object.defineProperty(module.exports, 'ancoraFirmataCon', { value: ancoraFirmataCon, enumerable: false });
+Object.defineProperty(module.exports, 'acquisisciLockIstanza', { value: acquisisciLockIstanza, enumerable: false });
+Object.defineProperty(module.exports, 'rilasciaLockIstanza', { value: rilasciaLockIstanza, enumerable: false });

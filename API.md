@@ -22,6 +22,7 @@ Ruoli: `viewer` (lettura aree protette) < `operator` (esecuzione AI/tool/task) <
 | GET | `/api/events` | Flusso SSE (snapshot, metrics, security, agents) |
 | GET | `/api/agents` | Stato CORE e GUARD, registro, comunicazioni |
 | POST | `/api/security/unblock` | Sblocco IP (admin; IPv4 e IPv6) |
+| POST | `/api/security/keys/create` | Crea una nuova API key a runtime (admin; Fase 20; valore mostrato UNA sola volta) |
 | POST | `/api/security/keys/reload` | Ricarica le API key dall'ambiente senza riavvio (admin; Fase 19) |
 | POST | `/api/security/keys/revoke` | Revoca (o ripristina) una chiave API a runtime (admin; Fase 19) |
 
@@ -58,6 +59,13 @@ identita (`MUTATION_MAX`/`MUTATION_WINDOW_MS`).
   `{"id": "...", "ripristina": true}` una chiave revocata viene riabilitata.
 - `POST /api/security/keys/reload` (nessun body): ricarica `LONEWOLF_API_KEYS`
   dall'ambiente aggiornato SENZA riavvio; le chiavi revocate restano revocate.
+- `POST /api/security/keys/create` con body `{"role": "viewer|operator|admin"}`
+  (Fase 20): genera una nuova chiave con CSPRNG (32 byte), la conserva SOLO
+  come hash SHA-256 e la restituisce UNA sola volta nella risposta (`{"id",
+  "role", "key"}`): il valore in chiaro non esiste piu da nessuna parte dopo
+  questa risposta. La chiave creata e subito utilizzabile, persistita nello
+  stato (sopravvive a riavvii e reload), revocabile con `/keys/revoke`. Le
+  chiavi create a runtime sono limitate (`CUSTOM_CAP` 100).
 - Le risposte contengono solo id pubblici (`key-<prefisso hash>`) e conteggi:
   le chiavi in chiaro non compaiono mai in risposte, log o eventi.
 

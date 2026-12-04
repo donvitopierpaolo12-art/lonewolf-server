@@ -11,8 +11,16 @@ const ROLE_LEVELS = { viewer: 1, operator: 2, admin: 3 };
 const keys = new Map(); // hash -> ruolo
 const keyUsage = new Map(); // hash -> { count, lastAt }
 const revoked = new Set(); // hash revocati a runtime (persistiti nello stato)
+// CHIAVI CREATE A RUNTIME (Fase 20): generate dal server (32 byte CSPRNG),
+// conservate SOLO come hash SHA-256; il valore in chiaro viene restituito UNA
+// sola volta nella risposta di creazione e non viene mai loggato. Sono
+// persistite nello stato (hash + ruolo, mai il valore) e sopravvivono al
+// riavvio e ai reload dell'ambiente.
+const customKeys = new Map(); // hash -> { role, createdAt }
 let keysVersion = 0;
 const REVOKED_CAP = 1000;
+const CUSTOM_CAP = 100;
+const CUSTOM_KEY_BYTES = 32;
 
 function hashKey(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex');
@@ -30,6 +38,37 @@ function loadKeys(sorgente) {
     if (!ROLE_LEVELS[role]) continue;
     keys.set(hashKey(key), role);
   }
+}
+
+// Le chiavi create a runtime sopravvivono a keys.clear() (reload/restore):
+// vengono riapplicate dopo ogni ricostruzione del set attivo, sempre rispettando
+// la revoca (una chiave revocata non torna mai attiva).
+function applicaChiaviCustom() {
+  for (const [hash, meta] of customKeys) {
+    if (!revoked.has(hash)) keys.set(hash, meta.role);
+  }
+}
+
+// CREAZIONE CONTROLLATA DI CHIAVI (Fase 20): ruolo obbligatorio, valore
+// generato dal server con CSPRNG (mai fornito dal client), conservato solo
+// come hash. L'evento di audit contiene solo l'id pubblico.
+function createKey(role) {
+  if (typeof role !== 'string' || !ROLE_LEVELS[role]) {
+    return { ok: false, reason: `ruolo non valido (attesi: ${Object.keys(ROLE_LEVELS).join(', ')})` };
+  }
+  if (customKeys.size >= CUSTOM_CAP) {
+    return { ok: false, reason: 'limite di chiavi create a runtime raggiunto' };
+  }
+  const raw = crypto.randomBytes(CUSTOM_KEY_BYTES).toString('base64url');
+  const hash = hashKey(raw);
+  if (keys.has(hash) || revoked.has(hash) || customKeys.has(hash)) {
+    return { ok: false, reason: 'collisione di chiave: ripetere l\u2019operazione' };
+  }
+  customKeys.set(hash, { role, createdAt: new Date().toISOString() });
+  keys.set(hash, role);
+  keysVersion += 1;
+  security.noteSystemEvent('auth_key_creata', idDaHash(hash));
+  return { ok: true, id: idDaHash(hash), role, key: raw };
 }
 
 // ============================================================
@@ -105,6 +144,7 @@ function reloadKeys() {
   }
   keys.clear();
   loadKeys(parsed);
+  applicaChiaviCustom();
   keysVersion += 1;
   security.noteSystemEvent('auth_keys_reload', `attive: ${keys.size}`);
   return { ok: true, version: keysVersion, active: keys.size };
@@ -123,17 +163,37 @@ function keysSnapshot() {
 // revocata resta tale anche dopo un riavvio. Vecchi stati senza sezione 'auth'
 // restano perfettamente compatibili (nessuna sezione -> nessun ripristino).
 function collect() {
-  return { revoked: [...revoked], version: keysVersion };
+  return {
+    revoked: [...revoked],
+    custom: [...customKeys.entries()].map(([hash, meta]) => ({ hash, role: meta.role, createdAt: meta.createdAt })),
+    version: keysVersion
+  };
 }
 
 function restore(data) {
-  if (!data || !Array.isArray(data.revoked)) return false;
+  if (!data || (!Array.isArray(data.revoked) && !Array.isArray(data.custom))) return false;
   revoked.clear();
-  for (const hash of data.revoked) {
+  for (const hash of data.revoked || []) {
     if (typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash) && revoked.size < REVOKED_CAP) {
       revoked.add(hash);
     }
   }
+  // Chiavi create a runtime (Fase 20): solo hash + ruolo + data, MAI il valore
+  // in chiaro (che non esiste piu' da nessuna parte). Gli elementi non validi
+  // vengono scartati singolarmente, senza rifiutare tutto lo stato.
+  if (Array.isArray(data.custom)) {
+    for (const entry of data.custom) {
+      if (!entry || typeof entry !== 'object') continue;
+      const hash = typeof entry.hash === 'string' ? entry.hash : '';
+      if (!/^[0-9a-f]{64}$/.test(hash) || !ROLE_LEVELS[entry.role]) continue;
+      if (customKeys.size >= CUSTOM_CAP) break;
+      customKeys.set(hash, {
+        role: entry.role,
+        createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date().toISOString()
+      });
+    }
+  }
+  applicaChiaviCustom();
   keysVersion += 1;
   return true;
 }
@@ -230,7 +290,18 @@ persist.registerValidator('auth', (data) =>
     data &&
     Array.isArray(data.revoked) &&
     data.revoked.length <= REVOKED_CAP &&
-    data.revoked.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
+    data.revoked.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)) &&
+    (data.custom === undefined ||
+      (Array.isArray(data.custom) &&
+        data.custom.length <= CUSTOM_CAP &&
+        data.custom.every(
+          (k) =>
+            k &&
+            typeof k === 'object' &&
+            typeof k.hash === 'string' &&
+            /^[0-9a-f]{64}$/.test(k.hash) &&
+            Boolean(ROLE_LEVELS[k.role])
+        )))
   )
 );
 
@@ -243,6 +314,7 @@ module.exports = {
   ROLE_LEVELS,
   revokeKey,
   reloadKeys,
+  createKey,
   keysSnapshot,
   restore
 };

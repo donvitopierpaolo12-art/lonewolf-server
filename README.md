@@ -20,7 +20,9 @@ npm install
 npm start          # http://localhost:3000
 ```
 
-Node.js 20 o superiore.
+Node.js 20 o superiore. SINGLE-INSTANCE: un solo processo per `DATA_DIR`
+(lock `server.lock` con pid; dopo un crash il lock stantio viene reclamato
+automaticamente, quindi i riavvii non restano mai bloccati).
 
 ## Variabili di ambiente
 
@@ -35,7 +37,7 @@ Vedi [DEVELOPMENT.md](DEVELOPMENT.md) per l'elenco completo. Principali:
 | `TRUST_PROXY` | `false` | `true` dietro reverse proxy (X-Forwarded-For) |
 | `CORS_ORIGIN` | nessuno | Origin consentiti per CORS |
 | `DATA_DIR` | `<repo>/data` | Persistenza stato |
-| `PERSIST_HMAC_KEY` | nessuno | Chiave HMAC-SHA256 dello stato persistito (min 32 caratteri; autenticazione crittografica oltre al checksum) |
+| `PERSIST_HMAC_KEY` | nessuno | Chiave HMAC-SHA256 dello stato persistito E dell'ancora esterna (min 32 caratteri; autenticazione crittografica oltre al checksum) |
 | `PERSIST_HMAC_KEY_PREVIOUS` | nessuno | Chiave precedente durante la rotazione (accetta gli stati ancora firmati con la vecchia chiave) |
 | `PERSIST_HMAC_REQUIRED` | `false` | Fail-closed: senza chiave nessun ripristino ne salvataggio non autenticato |
 | `PERSIST_HMAC_MIGRATE` | nessuno | `legacy` per la migrazione UNA TANTUM degli stati salvati prima dell'HMAC |

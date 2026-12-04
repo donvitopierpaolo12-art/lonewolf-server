@@ -11,6 +11,16 @@ const tools = require('./src/tools');
 const orchestrator = require('./src/agents/orchestrator');
 const monitoring = require('./src/monitoring/alerts');
 
+// SINGLE-INSTANCE (Fase 20): un solo processo per DATA_DIR. Il lock contiene il
+// pid del possessore: dopo un crash senza cleanup il lock stantio viene
+// reclamato, quindi i riavvii non restano mai bloccati.
+const lockIstanza = persist.acquisisciLockIstanza();
+if (!lockIstanza.ok) {
+  console.error(`[ERRORE] ${lockIstanza.reason}: LONEWOLF SERVER supporta una sola istanza per DATA_DIR.`);
+  process.exit(1);
+}
+if (lockIstanza.saltato) console.warn(`[AVVISO] lock istanza saltato: ${lockIstanza.saltato}`);
+
 const persisted = persist.load();
 if (persisted.data) {
   security.restore(persisted.data.security);
@@ -48,6 +58,11 @@ const server = app.listen(config.port, config.host, () => {
 let shuttingDown = false;
 
 function shutdown(signal, options = {}) {
+  try {
+    persist.rilasciaLockIstanza();
+  } catch (err) {
+    console.error(`[ARRESTO] rilascio lock istanza: ${err.message}`);
+  }
   const exitCode = options.exitCode || 0;
   if (shuttingDown) {
     process.exit(exitCode);

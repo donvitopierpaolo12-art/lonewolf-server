@@ -53,7 +53,9 @@
 - **Reasoning**: richiesta -> guardrail prompt injection -> piano (analizza / pianifica / elabora) -> provider con fallback+retry oppure esecuzione deterministica -> response validator -> contesto + memoria -> risposta con audit trail.
 - **Task multi-agente**: POST /api/orchestrator/task -> planner -> analyst (retry 1) -> developer/researcher condizionali -> verifyResult cross-check -> cross-review registrata (Fase 15.3) -> risposta aggregata; timeout per passo, scarto duplicati.
 - **Tool execution**: check kill switch -> governance assertAllowed (Fase 15.1) -> permessi RBAC -> schema args -> (dangerLevel high -> conferma umana) -> handler con timeout -> controllo dimensione output -> audit.
-- **Persistenza**: ogni cambio stato -> save debounced -> scrittura atomica con checksum (piu HMAC-SHA256 con `PERSIST_HMAC_KEY`, Fase 19) -> all'avvio classificazione fresh/ok/incomplete/corrupt/tamper; quarantena unica anti-collisione (`quarantaFile`) per corrupt e tamper sul file effettivamente selezionato. La sezione `auth` persiste le chiavi API revocate a runtime (la revoca sopravvive ai riavvii).
+- **Persistenza**: ogni cambio stato -> save debounced -> scrittura atomica con checksum (piu HMAC-SHA256 con `PERSIST_HMAC_KEY`, Fase 19) -> all'avvio classificazione fresh/ok/incomplete/corrupt/tamper; quarantena unica anti-collisione (`quarantaFile`) per corrupt e tamper sul file effettivamente selezionato. La sezione `auth` persiste le chiavi API revocate e le chiavi create a runtime (solo hash + ruolo; Fase 20).
+- **Integritu dell'ancora (Fase 20)**: con chiave HMAC configurata l'ancora esterna (`anchor.json`) viene firmata con HMAC-SHA256 del canone `{seq, hash, stateChecksum, savedAt}`; il load verifica la firma in modo timing-safe (firma invalida -> `tamper`, ancora legacy -> migrazione segnalata e ri-firma al primo salvataggio). Ordine di scrittura: prima l'ancora, poi lo stato.
+- **Istanza singola (Fase 20)**: il design e single-instance per `DATA_DIR` (rate limiting e revoche in memoria di processo); il lock `server.lock` (O_EXCL, con pid) rifiuta avvii concorrenti e reclama i lock stantii dopo un crash.
 
 ## Agent Governance (Fase 15)
 

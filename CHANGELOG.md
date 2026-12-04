@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.7.0 — Fase 20: hardening definitivo (ancora firmata HMAC, creazione chiavi runtime, istanza singola)
+
+### Ancora esterna autenticata HMAC-SHA256 (stateStore)
+- Con `PERSIST_HMAC_KEY` configurata l'ancora esterna (`anchor.json`) viene firmata con HMAC-SHA256 del canone `{seq, hash, stateChecksum, savedAt}` (stessa chiave dello stato, mai nel file ne nei log; confronto sempre timing-safe).
+- Load: firma valida -> verdict normale; firma alterata/errata o di tipo errato -> `tamper` + quarantena `state.json.suspect-*` + guard bloccato; ancora legacy senza firma -> accettata SOLO come migrazione SEGNALATA e ri-firmata al primo salvataggio (nessun dato perso); firma con `PERSIST_HMAC_KEY_PREVIOUS` -> accettata per la rotazione con evento.
+- Nessun downgrade: un'ancora firmata letta senza chiave -> `tamper` (fail-closed).
+- Ordine di scrittura in `save()`: PRIMA l'ancora firmata, POI lo stato (con fsync della directory): dopo un crash l'abbinamento resta coerente (mai stato nuovo con ancora vecchia).
+- Nuova suite `tests/hardening5.test.js` (43 check): ancora valida/alterata, chiave mancante, rotazione, file incompleto, tentativo di downgrade, recovery post-crash, persistenza reale delle chiavi create attraverso 3 riavvii, lock single-instance end-to-end.
+
+### Creazione controllata di API key a runtime (auth + API)
+- `POST /api/security/keys/create` (SOLO admin, RBAC + autenticazione + limiter di mutazione): valore generato dal server con CSPRNG (32 byte), conservato SOLO come hash SHA-256, restituito UNA sola volta nella risposta; mai in log/eventi/snapshot.
+- Le chiavi create sono subito utilizzabili, PERSISTITE nello stato (sezione `auth`, solo hash + ruolo + data; cap 100), sopravvivono a riavvii e reload dell'ambiente e sono revocabili con `/keys/revoke`; una chiave creata revocata non torna mai attiva.
+- Eventi di audit: `auth_key_creata` (solo id pubblico).
+
+### Istanza singola per DATA_DIR (stateStore + server)
+- Lock `server.lock` creato con `O_EXCL`: un secondo avvio concorrente sullo stesso `DATA_DIR` esce con errore esplicito `istanza gia in uso (pid ...)` PRIMA di toccare lo stato (rate limiting e revoche vivono nella memoria di processo: due istanze sullo stesso DATA_DIR non sono supportate).
+- Crash-safety: il lock contiene il pid del possessore; se il processo non e piu vivo il lock stantio viene reclamato automaticamente (i riavvii non restano mai bloccati). Con `DATA_DIR` inutilizzabile il lock viene saltato (modalita degradata senza persistenza).
+- Rilascio del lock nell'arresto controllato.
+
 ## 2.6.0 — Fase 19: hardening finale (quarantena unica, HMAC della persistenza, revoca runtime delle API key)
 
 ### Quarantena condivisa anti-collisione (stateStore)
