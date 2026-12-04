@@ -3,6 +3,7 @@ const metrics = require('../metrics/metrics');
 const security = require('../security/security');
 const agents = require('../agents');
 const sseClients = require('./clients');
+const { createClientWriter } = require('./writer');
 
 function buildSnapshot() {
   return {
@@ -27,76 +28,49 @@ function handler(req, res) {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no'
   });
-  res.write('retry: 3000\n\n');
 
-  let lastSeq = 0;
   let closed = false;
-  // Fase 18.2: dichiarato PRIMA di send() per evitare TDZ in cleanup() quando
-  // un client lento viene scartato durante lo snapshot iniziale (prima che la
-  // riga setInterval sia stata eseguita).
+  // Fase 18.2/18.3: dichiarati PRIMA di qualunque scrittura per evitare TDZ in
+  // cleanup() quando un client lento viene scartato dal writer durante il
+  // retry o lo snapshot iniziale (prima che subscription e timer esistano).
   let heartbeat = null;
-  // Fase 18.2: stato di backpressure per client. 'sse_backpressure' viene
-  // pubblicato SOLO sulla transizione normale->congestionato (una notifica
-  // per episodio) e in modo ASINCRONO: un evento pubblicato sincronamente
-  // raggiungerebbe il listener dello stesso client congestionato, il cui
-  // write() restituirebbe di nuovo false ripubblicando l'evento all'infinito
-  // (ricorsione sincrona della stessa classe del ciclo 'sse_slow_client').
-  let inBackpressure = false;
+  let unsubscribe = null;
 
-  // POLITICA BACKPRESSURE (Fase 18.1, limite EFFETTIVO in byte Fase 18.2),
-  // documentata e verificabile:
-  //   - il limite considera la dimensione REALE del messaggio codificato in
-  //     BYTE (Buffer.byteLength, non caratteri) SOMMATA al buffer gia'
-  //     presente: buffer corrente + nuovo evento > MAX_BUFFER_BYTES -> drop;
-  //   - evento SINGOLO troppo grande per il cap residuo: non viene scritto e
-  //     il client viene disconnesso (non puo' riceverlo in sicurezza);
-  //   - res.write() che restituisce false: backpressure segnalata dallo
-  //     stream; nessuna coda e nessun'azione immediata, il controllo
-  //     writableLength del messaggio successivo decide il drop;
-  //   - 'drain': reset del flag di backpressure (fine episodio di congestione);
-  //   - buffer saturo: client disconnesso con procedura pulita e auditabile
-  //     (evento 'sse_slow_client' pubblicato ASINCRONO DOPO il cleanup,
-  //     Fase 18.2: il client colpevole e' gia' disiscritto e la pubblicazione
-  //     non e' sincrona -> NESSUNA ricorsione bus/client);
-  //   - errore di scrittura/eccezione: cleanup completo (listener, timer,
-  //     client) come per la disconnessione;
-  //   - disconnessione: 'close'/'error' su req e res -> cleanup.
-  const send = (event) => {
-    if (closed) return;
-    try {
-      const payload = `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
-      const byteLunghezza = Buffer.byteLength(payload);
-      if (res.writableLength + byteLunghezza > sseClients.MAX_BUFFER_BYTES) {
-        cleanup();
-        // Pubblicazione asincrona DOPO il cleanup: il listener di questo
-        // client e' gia' stato rimosso e la catena di pubblicazioni sincrone
-        // e' interrotta (Fase 18.2: niente ricorsione sse_slow_client).
-        setImmediate(() => {
-          eventBus.publish('sse_slow_client', { bufferedBytes: res.writableLength, droppedBytes: byteLunghezza });
-        });
-        return;
-      }
-      const consegnato = res.write(payload);
-      if (!consegnato && !inBackpressure) {
-        // Backpressure: transizione di stato (una sola notifica per episodio),
-        // pubblicazione ASINCRONA per escludere ricorsioni bus/client. Il flag
-        // si azzera su 'drain'. Nessuna coda, nessuna espulsione immediata:
-        // la politica drop-on-overflow valuta writableLength al prossimo
-        // messaggio e decide l'eventuale disconnessione.
-        inBackpressure = true;
-        setImmediate(() => {
-          if (!closed) eventBus.publish('sse_backpressure', { bufferedBytes: res.writableLength });
-        });
-      }
-    } catch (err) {
+  // Fase 18.3-B: UN SOLO writer per client. Retry, snapshot iniziale, eventi
+  // del bus, heartbeat e messaggi di sistema passano tutti da qui: lo stesso
+  // controllo writableLength + byte reali del frame vale per ogni scrittura
+  // (difetto 18.3: l'heartbeat valutava solo il buffer corrente).
+  const writer = createClientWriter(res, {
+    onOverflow({ bufferedBytes, droppedBytes }) {
+      cleanup();
+      // Pubblicazione asincrona DOPO il cleanup: il listener di questo
+      // client e' gia' stato rimosso e la catena di pubblicazioni sincrone
+      // e' interrotta (Fase 18.2: niente ricorsione sse_slow_client).
+      setImmediate(() => {
+        eventBus.publish('sse_slow_client', { bufferedBytes, droppedBytes });
+      });
+    },
+    onBackpressure({ bufferedBytes }) {
+      // Fase 18.2: UNA sola notifica per episodio, pubblicazione ASINCRONA
+      // per escludere ricorsioni bus/client. Il flag si azzera su 'drain'
+      // (gestito dal writer). Nessuna coda, nessuna espulsione immediata.
+      setImmediate(() => {
+        if (!closed) eventBus.publish('sse_backpressure', { bufferedBytes });
+      });
+    },
+    onWriteError() {
       cleanup();
     }
-  };
+  });
 
-  const unsubscribe = eventBus.subscribe((event) => {
+  writer.writeRetry(3000);
+
+  let lastSeq = 0;
+  unsubscribe = eventBus.subscribe((event) => {
+    if (closed) return;
     if (event.seq <= lastSeq) return;
     lastSeq = event.seq;
-    send(event);
+    writer.writeEvent(event);
   });
 
   const snapshotEvent = {
@@ -107,41 +81,26 @@ function handler(req, res) {
     data: buildSnapshot()
   };
   lastSeq = snapshotEvent.seq;
-  send(snapshotEvent);
-  // Fase 18.2: se lo snapshot iniziale ha saturato il buffer, cleanup() e'
-  // gia' stato eseguito: il client scartato NON deve essere aggiunto al set.
-  if (closed) return;
+  writer.writeEvent(snapshotEvent);
+  // Fase 18.2/18.3: se retry o snapshot iniziale hanno saturato il buffer,
+  // cleanup() e' gia' stato eseguito: il client scartato NON deve essere
+  // aggiunto al set.
+  if (writer.closed || closed) return;
 
   const connectedAt = sseClients.add(res);
   eventBus.publish('sse_connect', { sseClients: connectedAt });
 
   heartbeat = setInterval(() => {
     if (closed) return;
-    try {
-      if (res.writableLength > sseClients.MAX_BUFFER_BYTES) {
-        cleanup();
-        setImmediate(() => {
-          eventBus.publish('sse_slow_client', { bufferedBytes: res.writableLength });
-        });
-        return;
-      }
-      res.write(': ping\n\n');
-    } catch (err) {
-      cleanup();
-    }
+    writer.writeHeartbeat();
   }, 15000);
-
-  // Fine dell'episodio di congestione: il buffer si e' svuotato, il prossimo
-  // write() false riapre (una sola volta) la notifica di backpressure.
-  res.on('drain', () => {
-    inBackpressure = false;
-  });
 
   function cleanup() {
     if (closed) return;
     closed = true;
+    writer.close();
     if (heartbeat) clearInterval(heartbeat);
-    unsubscribe();
+    if (unsubscribe) unsubscribe();
     const remaining = sseClients.remove(res);
     eventBus.publish('sse_disconnect', { sseClients: remaining });
     try {
