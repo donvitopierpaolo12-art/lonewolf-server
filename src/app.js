@@ -11,6 +11,7 @@ const toolsRouter = require('./routes/tools');
 const orchestratorRouter = require('./routes/orchestrator');
 const monitoringRouter = require('./routes/monitoring');
 const authRouter = require('./routes/auth');
+const csrf = require('./auth/csrf');
 const config = require('./config');
 
 const app = express();
@@ -42,6 +43,11 @@ app.use(express.json({ limit: config.security.maxPayloadBytes }));
 app.use(cors.middleware);
 app.use(security.guard);
 app.use(tracker.middleware);
+// PROTEZIONE CSRF (Fase 3.2): policy Origin/Referer su tutte le richieste
+// mutanti + token CSRF obbligatorio per quelle autenticate a cookie (le
+// richieste via header x-lonewolf-* sono esenti: un sito cross-site non puo'
+// forgiare header personalizzati senza preflight CORS approvato).
+app.use(csrf.middleware);
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
 

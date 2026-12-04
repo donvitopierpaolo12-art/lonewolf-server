@@ -90,6 +90,7 @@ jobs:
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
           node tests/sessions.test.js
+          node tests/csrf.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
       # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).
@@ -115,6 +116,7 @@ jobs:
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
           node tests/sessions.test.js
+          node tests/csrf.test.js
 
       - name: Test integrazione (server dedicato)
         env:

@@ -309,8 +309,12 @@ async function parteB() {
   const governanceAnonimo = await request(PORTA_B, 'GET', '/api/agents/governance');
   check('B7 stesso endpoint anonimo -> 401', governanceAnonimo.status === 401);
 
+  // Fase 3.2: le richieste mutanti autenticate a cookie richiedono il token
+  // CSRF consegnato con il login (qui presente, per testare il VERO 403 RBAC).
+  const csrfViewer = bodyLogin.csrfToken;
+  check('B8a token CSRF consegnato nel corpo del login', typeof csrfViewer === 'string' && csrfViewer.length > 20);
   const adminViaViewer = await request(PORTA_B, 'POST', '/api/security/keys/reload', {
-    headers: cookieDaValore(tokenViewer),
+    headers: { ...cookieDaValore(tokenViewer), 'x-lonewolf-csrf': csrfViewer },
     body: {}
   });
   check('B8 RBAC via sessione: viewer su endpoint admin -> 403', adminViaViewer.status === 403);
@@ -319,10 +323,12 @@ async function parteB() {
 
   // Rotazione post-login: il cookie presentato al login viene revocato.
   const login2 = await request(PORTA_B, 'POST', '/api/auth/login', {
-    headers: cookieDaValore(tokenViewer),
+    headers: { ...cookieDaValore(tokenViewer), 'x-lonewolf-csrf': csrfViewer },
     body: { key: 'viewer-key-123456' }
   });
   const tokenViewer2 = valoreCookie(primoCookie(login2.setCookie));
+  const csrfViewer2 = JSON.parse(login2.body).csrfToken;
+  check('B10 rotazione: token CSRF ruotato con la sessione', csrfViewer2 && csrfViewer2 !== csrfViewer);
   check('B10 rotazione: nuovo token diverso dal precedente', tokenViewer2 && tokenViewer2 !== tokenViewer);
   check(
     'B10 vecchia sessione revocata dopo il login',
@@ -370,7 +376,9 @@ async function parteB() {
     (await request(PORTA_B, 'GET', '/api/auth/session', { headers: cookieDaValore(tokenViewer2) })).status === 200
   );
 
-  const logout = await request(PORTA_B, 'POST', '/api/auth/logout', { headers: cookieDaValore(tokenViewer2) });
+  const logout = await request(PORTA_B, 'POST', '/api/auth/logout', {
+    headers: { ...cookieDaValore(tokenViewer2), 'x-lonewolf-csrf': csrfViewer2 }
+  });
   check(
     'B14 logout -> 200 e cookie azzerato',
     logout.status === 200 && logout.setCookie.some((c) => c.includes('Max-Age=0'))

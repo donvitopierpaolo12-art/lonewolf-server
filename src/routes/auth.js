@@ -3,6 +3,7 @@ const config = require('../config');
 const security = require('../security/security');
 const { requireRole, authenticateRaw } = require('../auth/auth');
 const webSessions = require('../auth/session');
+const csrf = require('../auth/csrf');
 
 // ============================================================
 // AUTENTICAZIONE WEB (Fase 3.1): login/logout a sessione per il Control
@@ -65,12 +66,27 @@ router.post('/login', (req, res) => {
 
   security.noteSystemEvent('web_login', `ruolo ${auth.role} via ${auth.via}`);
   res.setHeader('Set-Cookie', webSessions.cookieHeader(creata.token));
+  // TOKEN CSRF (Fase 3.2): consegnato UNA VOLTA qui (mai in cookie): tutte le
+  // successive richieste mutanti della sessione devono presentarlo nell'header
+  // x-lonewolf-csrf. E' HMAC col segreto di sessione: ruota a ogni login.
+  const sessioneCreata = webSessions.resolve(creata.token);
   res.json({
     success: true,
     role: creata.role,
     via: auth.via,
-    expiresAt: new Date(creata.expiresAt).toISOString()
+    expiresAt: new Date(creata.expiresAt).toISOString(),
+    csrfToken: csrf.tokenFor(sessioneCreata)
   });
+});
+
+// Token CSRF della sessione corrente (ri-ricambio senza re-login): SOLO
+// lettura, richiede il cookie di sessione.
+router.get('/csrf', (req, res) => {
+  const session = webSessions.fromRequest(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'Nessuna sessione web attiva' });
+  }
+  res.json({ success: true, role: session.role, csrfToken: csrf.tokenFor(session) });
 });
 
 router.post('/logout', (req, res) => {

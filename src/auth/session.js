@@ -57,7 +57,17 @@ function create({ role, keyHash }) {
     hash = hashToken(token);
   }
   const now = Date.now();
-  sessions.set(hash, { idHash: hash, role, keyHash: keyHash || null, createdAt: now, lastSeen: now });
+  // SEGRETO DI SESSIONE (Fase 3.2): 32 byte casuali indipendenti dall'ID,
+  // usati per l'HMAC del token CSRF (src/auth/csrf.js). Solo memoria: muore
+  // con la sessione, mai persistito, mai loggato, mai restituito.
+  sessions.set(hash, {
+    idHash: hash,
+    role,
+    keyHash: keyHash || null,
+    createdAt: now,
+    lastSeen: now,
+    secret: crypto.randomBytes(32)
+  });
   security.noteSystemEvent('web_session_creata', `${maskedId(hash)} ruolo ${role}`);
   return { token, idHash: hash, role, createdAt: now, expiresAt: now + config.session.ttlMs };
 }
