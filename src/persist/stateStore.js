@@ -179,16 +179,32 @@ function load() {
   const state = payload && typeof payload === 'object' ? payload : null;
 
   if (!state) {
-    // Stessa procedura del ramo corrupt principale: lo stato inutilizzabile
-    // viene rinominato come prova (e per non riprodurre il finding a ogni
-    // avvio); l'avvio successivo riparte pulito.
+    // La quarantena opera sul file EFFETTIVAMENTE SELEZIONATO (source), non
+    // sempre su state.json (fix recupero da .tmp): quando il candidato e' il
+    // file temporaneo, rinominare statePath fallirebbe (ENOENT se assente) o
+    // sposterebbe il file sbagliato, lasciando il .tmp corrotto selezionabile
+    // a ogni avvio (recupero fallito ripetuto). Nessuna sovrascrittura di
+    // prove preesistenti: se la destinazione esiste, si aggiunge un suffisso.
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    let destinazione = `${source}.corrupt-${stamp}`;
+    let suffisso = 0;
+    while (fs.existsSync(destinazione) && suffisso < 1000) {
+      suffisso += 1;
+      destinazione = `${source}.corrupt-${stamp}-${suffisso}`;
+    }
     try {
-      fs.renameSync(statePath, `${statePath}.corrupt-${stamp}`);
-      result.findings.push({
-        type: 'persist_corrupt',
-        detail: `payload dello stato assente o non valido: copia conservata in state.json.corrupt-${stamp}`
-      });
+      if (!fs.existsSync(source)) {
+        result.findings.push({
+          type: 'persist_corrupt',
+          detail: `payload dello stato assente o non valido: file sorgente ${path.basename(source)} non piu' presente`
+        });
+      } else {
+        fs.renameSync(source, destinazione);
+        result.findings.push({
+          type: 'persist_corrupt',
+          detail: `payload dello stato assente o non valido: copia conservata in ${path.basename(destinazione)}`
+        });
+      }
     } catch (err) {
       result.findings.push({
         type: 'persist_corrupt',
