@@ -726,15 +726,15 @@ function restore(data) {
       if (entry && typeof entry.type === 'string' && typeof entry.ts === 'string') log.push(entry);
     }
   }
-  // RIPRISTINO DELLA SATURAZIONE (Fase 18.3-A): gli snapshot piu' vecchi non
-  // contengono la sezione (compatibilita' totale: nessun comportamento nuovo
-  // per dati assenti); dati malformati o timestamp non validi sono scartati;
-  // saturazioni GIA' SCADUTE non vengono ripristinate; il ripristino NON puo'
-  // ACCORCIARE una protezione runtime piu' lunga (vale solo il massimo); il
-  // timestamp accettato e' limitato a now + blockDurationMs perche' nessuna
-  // attivazione legittima supera questo orizzonte (il valore e' sempre
-  // "now di attivazione + blockDurationMs"): un dato corrotto non puo' creare
-  // blocchi permanenti arbitrari, ma la protezione legittima resta intatta.
+  // RIPRISTINO DELLA SATURAZIONE (Fase 18.3-A/18.3.1): gli snapshot piu' vecchi
+  // non contengono la sezione (compatibilita' totale: nessun comportamento
+  // nuovo per dati assenti); dati malformati o timestamp non validi sono
+  // scartati; saturazioni GIA' SCADUTE non vengono ripristinate. Il limite
+  // now + blockDurationMs vale sul CANDIDATO persistito (un dato corrotto non
+  // puo' creare protezioni permanenti arbitrarie), ma la scadenza assegnata e'
+  // SEMPRE almeno pari alla protezione runtime gia' attiva, che puo' essere
+  // oltre il limite (ad es. attivata dal troncamento dei blocchi ripristinati,
+  // Fase 18.2): il ripristino non puo' MAI accorciarla.
   // La sezione e' elaborata DOPO il log: l'evento 'blocked_overflow_restored'
   // entra nel log corrente senza impedire il ripristino del log persistito.
   if (data.blockedOverflow !== undefined) {
@@ -742,16 +742,21 @@ function restore(data) {
     if (sezione && typeof sezione === 'object' && !Array.isArray(sezione)) {
       const ripristinato = parseTimestamp(sezione.activeUntil);
       const nowRestore = Date.now();
-      if (ripristinato !== null && ripristinato > nowRestore && ripristinato > blockedOverflow.activeUntil) {
+      if (ripristinato !== null && ripristinato > nowRestore) {
         const limiteLegittimo = nowRestore + config.security.blockDurationMs;
-        blockedOverflow.activeUntil = Math.min(ripristinato, limiteLegittimo);
-        recordEvent(
-          'blocked_overflow_restored',
-          'sistema',
-          `Saturazione della mappa dei blocchi ripristinata dallo stato salvato (fino a ${new Date(
-            blockedOverflow.activeUntil
-          ).toISOString()})`
-        );
+        const candidato = Math.min(ripristinato, limiteLegittimo);
+        // Fase 18.3.1: solo un candidato SUPERIORE alla scadenza runtime
+        // esistente puo' essere assegnato (mai un valore inferiore).
+        if (candidato > blockedOverflow.activeUntil) {
+          blockedOverflow.activeUntil = candidato;
+          recordEvent(
+            'blocked_overflow_restored',
+            'sistema',
+            `Saturazione della mappa dei blocchi ripristinata dallo stato salvato (fino a ${new Date(
+              blockedOverflow.activeUntil
+            ).toISOString()})`
+          );
+        }
       }
     }
   }

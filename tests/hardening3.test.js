@@ -696,9 +696,207 @@ try {
   check('ciclo di riavvii: esecuzione senza errori', false, err.message);
 }
 
+// ============ PARTE D: 18.3.1 — NESSUN ACCORCIAMENTO DELLA PROTEZIONE RUNTIME ============
+
+console.log('--- D1: RUNTIME VS SNAPSHOT (18.3.1, processi figli) ---');
+
+// Protezione runtime OLTRE il limite now + blockDurationMs: raggiungibile via
+// troncamento dei blocchi ripristinati (attivaSaturazioneBlocchi riceve la
+// scadenza dell'ultimo blocco scartato, che non e' limitata dal cap).
+const IMPOSTA_RUNTIME = (residuoMs) => `
+  const now0 = Date.now();
+  const blocchi = [];
+  for (let i = 0; i < 10001; i += 1) {
+    blocchi.push({ ip: '10.' + ((i >> 8) & 255) + '.' + (i & 255) + '.7', until: now0 + ${residuoMs}, reason: 'test', at: now0 });
+  }
+  security.restore({ blocked: blocchi });
+  const runtime = security.blockedOverflowUntil();
+`;
+
+// D1.1 REGRESSIONE 18.3.1: runtime ~10 minuti, snapshot con 10 giorni.
+// Il vecchio codice assegnava Math.min(ripristinato, now + blockDurationMs)
+// riducendo la protezione runtime (600s -> 300s con BLOCK_DURATION_MS=300000).
+{
+  const out = childJson(
+    IMPOSTA_RUNTIME(10 * 60 * 1000) +
+      `
+  security.restore({ blockedOverflow: { activeUntil: now0 + 10 * 24 * 3600 * 1000 } });
+  console.log(JSON.stringify({ runtime, dopo: security.blockedOverflowUntil() }));
+  `,
+    ENV_BASE
+  );
+  check(
+    'runtime 10 min + snapshot 10 giorni: runtime NON accorciato',
+    out.dopo === out.runtime && out.runtime > Date.now() + 9 * 60 * 1000,
+    `runtime=${out.runtime}, dopo=${out.dopo}`
+  );
+}
+
+// D1.2 Runtime ~10 giorni, snapshot con 5 minuti: nessuna riduzione.
+{
+  const out = childJson(
+    IMPOSTA_RUNTIME(10 * 24 * 3600 * 1000) +
+      `
+  security.restore({ blockedOverflow: { activeUntil: now0 + 5 * 60 * 1000 } });
+  console.log(JSON.stringify({ runtime, dopo: security.blockedOverflowUntil() }));
+  `,
+    ENV_BASE
+  );
+  check(
+    'runtime 10 giorni + snapshot 5 minuti: runtime NON accorciato',
+    out.dopo === out.runtime,
+    `runtime=${out.runtime}, dopo=${out.dopo}`
+  );
+}
+
+// D1.3 Runtime oltre il limite now + blockDurationMs: resta oltre il limite.
+{
+  const out = childJson(
+    IMPOSTA_RUNTIME(10 * 24 * 3600 * 1000) +
+      `
+  security.restore({ blockedOverflow: { activeUntil: now0 + 5 * 60 * 1000 } });
+  console.log(JSON.stringify({ runtime, dopo: security.blockedOverflowUntil(), orizzonte: Date.now() + 300000 }));
+  `,
+    ENV_BASE
+  );
+  check(
+    'runtime oltre now + blockDurationMs: preservato oltre il limite',
+    out.runtime > out.orizzonte && out.dopo === out.runtime && out.dopo > out.orizzonte,
+    `runtime=${out.runtime}, orizzonte=${out.orizzonte}`
+  );
+}
+
+// D1.4-1.6 Con runtime attivo: snapshot malformati, timestamp non validi e
+// scaduti non modificano la protezione esistente.
+{
+  const casi = [
+    ['sezione stringa', "'saturato'"],
+    ['timestamp non valido', "'abc'"],
+    ['timestamp scaduto', 'Date.now() - 1000']
+  ];
+  for (const [nome, valore] of casi) {
+    const out = childJson(
+      IMPOSTA_RUNTIME(10 * 60 * 1000) +
+        `
+  security.restore({ blockedOverflow: { activeUntil: ${valore} } });
+  console.log(JSON.stringify({ runtime, dopo: security.blockedOverflowUntil() }));
+  `,
+      ENV_BASE
+    );
+    check(`runtime attivo, snapshot ${nome}: invariato`, out.dopo === out.runtime, `dopo=${out.dopo}`);
+  }
+}
+
+// D1.7 Ripristini consecutivi: la scadenza e' monotona NON decrescente
+// (cresce solo con candidati validi superiori, mai si accorcia).
+{
+  const out = childJson(
+    `
+    const now0 = Date.now();
+    const blocchi = [];
+    for (let i = 0; i < 10001; i += 1) {
+      blocchi.push({ ip: '10.' + ((i >> 8) & 255) + '.' + (i & 255) + '.7', until: now0 + 600000, reason: 'test', at: now0 });
+    }
+    security.restore({ blocked: blocchi });
+    const serie = [security.blockedOverflowUntil()];
+    // BLOCK_DURATION_MS=1200000: il candidato puo' crescere fino a now + 20 min.
+    security.restore({ blockedOverflow: { activeUntil: now0 + 900000 } });
+    serie.push(security.blockedOverflowUntil());
+    security.restore({ blockedOverflow: { activeUntil: now0 + 700000 } });
+    serie.push(security.blockedOverflowUntil());
+    security.restore({ blockedOverflow: { activeUntil: now0 + 100 * 24 * 3600 * 1000 } });
+    serie.push(security.blockedOverflowUntil());
+    security.restore({ blockedOverflow: { activeUntil: now0 + 300000 } });
+    serie.push(security.blockedOverflowUntil());
+    const monotona = serie.every((v, i) => i === 0 || v >= serie[i - 1]);
+    console.log(JSON.stringify({ serie, monotona, orizzonte: Date.now() + 1200000 }));
+  `,
+    { BLOCK_DURATION_MS: '1200000' }
+  );
+  check(
+    'ripristini consecutivi: scadenza monotona non decrescente e limitata',
+    out.monotona === true &&
+      out.serie[0] < out.serie[1] &&
+      out.serie[1] === out.serie[2] &&
+      out.serie[3] <= out.orizzonte + 1000 &&
+      out.serie[4] === out.serie[3],
+    `serie=${out.serie.join(' -> ')}`
+  );
+}
+
+console.log('--- D2: PERSISTENZA REALE ATTRAVERSO PIU\u2019 RIAVVII (18.3.1) ---');
+
+const DATA_DIR_1831 = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-1831-'));
+const ENV_PERSIST_1831 = { ...ENV_BASE, DATA_DIR: DATA_DIR_1831 };
+try {
+  // Avvio 1: runtime oltre il limite (10 min) + snapshot coerente; salvataggio.
+  const avvio1 = childJson(
+    IMPOSTA_RUNTIME(10 * 60 * 1000) +
+      `
+  security.restore({ blockedOverflow: { activeUntil: now0 + 10 * 60 * 1000 } });
+  const salvato = persist.saveNow();
+  console.log(JSON.stringify({ runtime, salvato }));
+  `,
+    ENV_PERSIST_1831
+  );
+  check(
+    'avvio 1: runtime attivo salvato con il vero stateStore',
+    avvio1.salvato === true && avvio1.runtime > Date.now() + 9 * 60 * 1000
+  );
+
+  // Avvio 2: il valore persistito e' ripristinato dentro il limite
+  // (now + blockDurationMs), poi NESSUN ripristino successivo lo accorcia.
+  const avvio2 = childJson(
+    `
+    const r = persist.load();
+    security.restore(r.data.security || {});
+    const ripristinato = security.blockedOverflowUntil();
+    security.restore({ blockedOverflow: { activeUntil: Date.now() + 1000 } });
+    security.restore({ blockedOverflow: { activeUntil: 'corrotto' } });
+    const dopo = security.blockedOverflowUntil();
+    const ok = persist.saveNow();
+    console.log(JSON.stringify({ verdict: r.verdict, ripristinato, dopo, ok, orizzonte: Date.now() + 300000 }));
+  `,
+    ENV_PERSIST_1831
+  );
+  check(
+    'riavvio 2: valore persistito ripristinato dentro il limite e non accorciabile',
+    avvio2.verdict === 'fresh' &&
+      avvio2.ripristinato === avvio2.dopo &&
+      avvio2.ripristinato > Date.now() &&
+      avvio2.ripristinato <= avvio2.orizzonte + 1000 &&
+      avvio2.ok === true,
+    `ripristinato=${avvio2.ripristinato}, dopo=${avvio2.dopo}`
+  );
+
+  // Avvio 3: il valore sopravvive identico anche al secondo riavvio.
+  const avvio3 = childJson(
+    `
+    const r = persist.load();
+    security.restore(r.data.security || {});
+    console.log(JSON.stringify({ verdict: r.verdict, until: security.blockedOverflowUntil() }));
+  `,
+    ENV_PERSIST_1831
+  );
+  check(
+    'riavvio 3: saturazione ancora identica dopo il secondo riavvio',
+    avvio3.until === avvio2.ripristinato && avvio3.until > Date.now(),
+    `until=${avvio3.until}, atteso=${avvio2.ripristinato}`
+  );
+
+  const raw = JSON.parse(fs.readFileSync(path.join(DATA_DIR_1831, 'state.json'), 'utf8'));
+  const payload = JSON.parse(raw.payload);
+  check(
+    'stato su disco: activeUntil coerente con il valore ripristinato',
+    payload.security.blockedOverflow.activeUntil === avvio3.until
+  );
+} catch (err) {
+  check('ciclo 18.3.1: esecuzione senza errori', false, err.message);
+}
+
 // Riepilogo (la parte B contiene attese asincrone: si conclude al termine)
 (async () => {
   await parteB();
-  console.log(`\nFASE 18.3: ${pass} PASS, ${fail} FAIL`);
+  console.log(`\nFASE 18.3 (+18.3.1): ${pass} PASS, ${fail} FAIL`);
   process.exit(fail === 0 ? 0 : 1);
 })();
