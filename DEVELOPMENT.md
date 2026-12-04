@@ -43,6 +43,15 @@ Una risposta HTTP 200 NON è automaticamente un successo: deve rispettare il pro
 ### ToolPlus
 `TOOL_TIMEOUT_MS` (5000) · `TOOL_MAX_OUTPUT_BYTES` (262144) · `TOOL_CONFIRM_TTL_MS` (300000)
 
+### Sessioni web (Fase 3.1)
+`SESSION_TTL_MS` (43200000 = 12 h) · `SESSION_IDLE_MS` (1800000 = 30 min) · `SESSION_MAX` (100) · `SESSION_SECURE` (cookie Secure solo con modalità HTTPS remota esplicita). Le sessioni sono SOLO in memoria: nessun flag di persistenza esiste per scelta di sicurezza.
+
+### Log di processo (Fase 3.4)
+`LOG_BUFFER_MAX` (1000; range 100–100000) · `LOG_MAX_LINE_LENGTH` (2000) · `LOG_MAX_LIMIT` (500; cap della paginazione GET /api/logs)
+
+### Backup (Fase 3.3) e agente locale (Fasi 3.5/3.6)
+`BACKUP_MAX` (50; numero massimo di backup conservati in `<DATA_DIR>/backups`) · `AGENT_STDIN` (`1` = canale di arresto controllato via stdin ATTIVO; default disattivo). Il TTL dei comandi agente è FISSO a 5 minuti (vincolo di progetto, non configurabile).
+
 ### Persistenza
 `DATA_DIR` · `STATE_SAVE_MS` (10000) · `SHUTDOWN_TIMEOUT_MS` (5000) · `PERSIST_HMAC_KEY` (min 32 caratteri; HMAC-SHA256 dello stato E dell'ancora esterna, rotazione con `PERSIST_HMAC_KEY_PREVIOUS`) · `PERSIST_HMAC_REQUIRED` (`true` = fail-closed senza chiave) · `PERSIST_HMAC_MIGRATE` (`legacy` = migrazione una tantum degli stati pre-HMAC). Il server e SINGLE-INSTANCE per `DATA_DIR`: il lock `server.lock` rifiuta avvii concorrenti e si auto-ripristina dopo un crash.
 
