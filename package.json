@@ -16,6 +16,7 @@
     "test:unit": "node tests/tools.test.js && node tests/ai.test.js && node tests/security.test.js && node tests/orchestrator.test.js",
     "test:load": "node tests/load_sse.test.js",
     "test:hardening3": "node tests/hardening3.test.js",
+    "test:hardening4": "node tests/hardening4.test.js",
     "test:audit": "node tests/audit.test.js",
     "lint": "eslint .",
     "format:check": "prettier --check src tests eslint.config.js",
@@ -37,6 +38,6 @@
     "@eslint/js": "^9.18.0",
     "eslint": "^9.18.0",
     "globals": "^15.15.0",
-    "prettier": "^3.4.2"
+    "prettier": "^3.10.2"
   }
 }

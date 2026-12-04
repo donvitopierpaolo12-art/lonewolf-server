@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const config = require('../config');
 const agents = require('../agents');
-const { requireRole } = require('../auth/auth');
+const { requireRole, revokeKey, reloadKeys, keysSnapshot } = require('../auth/auth');
 const metrics = require('../metrics/metrics');
 const security = require('../security/security');
 const sse = require('../sse/events');
@@ -176,6 +176,37 @@ router.post('/security/unblock', (req, res) => {
     ip,
     activeBlocks: security.snapshot().counters.activeBlocks
   });
+});
+
+// ============================================================
+// GESTIONE RUNTIME DELLE CHIAVI API (Fase 19): revoca immediata e reload
+// dell'ambiente SENZA riavvio. Endpoint NON pubblici: richiedono ruolo admin
+// (RBAC + autenticazione) e restano coperti dal limiter di mutazione per
+// identita' (mutationLimit in requireRole). Le risposte contengono solo id
+// pubblici (prefisso hash) e conteggi: nessuna chiave in chiaro mai.
+// ============================================================
+router.post('/security/keys/reload', requireRole('admin'), (req, res) => {
+  const esito = reloadKeys();
+  if (!esito.ok) {
+    return res.status(400).json({ success: false, error: esito.reason });
+  }
+  res.json({ success: true, version: esito.version, active: esito.active });
+});
+
+router.post('/security/keys/revoke', requireRole('admin'), (req, res) => {
+  const id = typeof req.body.id === 'string' ? req.body.id.trim() : '';
+  if (!id) {
+    return res.status(400).json({
+      success: false,
+      error: 'Campo "id" mancante o non valido (formato atteso: key-<prefisso hash> o hash completo)'
+    });
+  }
+  const ripristina = req.body.ripristina === true;
+  const esito = revokeKey(id, { ripristina });
+  if (!esito.ok) {
+    return res.status(404).json({ success: false, error: esito.reason });
+  }
+  res.json({ success: true, ...esito, chiavi: keysSnapshot() });
 });
 
 module.exports = router;

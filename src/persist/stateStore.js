@@ -23,6 +23,86 @@ function sha256(text) {
   return crypto.createHash('sha256').update(text).digest('hex');
 }
 
+// ============================================================
+// AUTENTICAZIONE HMAC DELLO STATO (Fase 19): con PERSIST_HMAC_KEY configurata
+// il salvataggio aggiunge al busto un HMAC-SHA256 del payload con chiave
+// ESTERNA al file (mai persistita ne' loggata). PERSIST_HMAC_KEY_PREVIOUS
+// permette la rotazione: gli stati ancora firmati con la chiave precedente
+// vengono accettati (con finding) e il primo salvataggio li ri-firma con la
+// chiave attuale, completando la rotazione senza alcun intervento manuale.
+// Il confronto e' SEMPRE timing-safe. Nessun downgrade automatico: un file
+// con HMAC senza chiave configurata, o un file legacy senza HMAC quando una
+// chiave e' configurata, NON vengono accettati se non tramite la migrazione
+// esplicita PERSIST_HMAC_MIGRATE=legacy (Fase 19, decisamente documentata).
+// ============================================================
+function hmacDisponibile() {
+  return Boolean(config.persist.hmacKey && config.persist.hmacKey.value);
+}
+
+function hmacDi(payload, chiave) {
+  return crypto.createHmac('sha256', chiave).update(payload).digest('hex');
+}
+
+function confrontoSicuroHex(atteso, fornito) {
+  if (typeof fornito !== 'string' || fornito.length !== atteso.length) {
+    crypto.timingSafeEqual(Buffer.from(atteso), Buffer.from(atteso));
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(atteso), Buffer.from(fornito));
+}
+
+function hmacValido(payload, fornito) {
+  if (!hmacDisponibile()) return { ok: false, rotazione: false };
+  if (confrontoSicuroHex(hmacDi(payload, config.persist.hmacKey.value), fornito)) {
+    return { ok: true, rotazione: false };
+  }
+  const precedente = config.persist.hmacKeyPrevious;
+  if (precedente && precedente.value && confrontoSicuroHex(hmacDi(payload, precedente.value), fornito)) {
+    return { ok: true, rotazione: true };
+  }
+  return { ok: false, rotazione: false };
+}
+
+// ============================================================
+// QUARANTENA CONDIVISA (Fase 19): unico meccanismo per i rami 'corrupt' e
+// 'tamper'. Rinomina il file EFFETTIVAMENTE selezionato (source) verso
+// `<source>.<tipo>-<stamp>`, con suffisso progressivo -N se la destinazione
+// esiste gia' (mai sovrascritture di prove, nemmeno a parita' di timestamp).
+// Il file originale resta al suo posto se la rinomina fallisce (nessuna
+// evidenza perduta) e l'esito viene riportato al chiamante per il finding.
+// ============================================================
+function quarantaFile(source, tipo) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  let destinazione = `${source}.${tipo}-${stamp}`;
+  let suffisso = 0;
+  while (fs.existsSync(destinazione) && suffisso < 1000) {
+    suffisso += 1;
+    destinazione = `${source}.${tipo}-${stamp}-${suffisso}`;
+  }
+  try {
+    if (!fs.existsSync(source)) {
+      return {
+        ok: false,
+        mancante: true,
+        destinazione: path.basename(destinazione),
+        detail: `file sorgente ${path.basename(source)} non piu' presente`
+      };
+    }
+    fs.renameSync(source, destinazione);
+    return {
+      ok: true,
+      destinazione: path.basename(destinazione),
+      detail: `copia conservata in ${path.basename(destinazione)}`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      destinazione: path.basename(destinazione),
+      detail: `copia non rinominabile: ${err.message}`
+    };
+  }
+}
+
 function registerCollector(name, fn) {
   collectors.set(name, fn);
 }
@@ -114,6 +194,21 @@ function load() {
     return result;
   }
 
+  // FAIL-CLOSED (Fase 19): con PERSIST_HMAC_REQUIRED=true e chiave assente o
+  // non configurata nessuno stato viene ripristinato e nessun salvataggio non
+  // autenticato viene scritto (save() rifiuta): il server resta operativo in
+  // modalita' degradata senza mai fidarsi di dati non autenticabili.
+  if (config.persist.hmacRequired && !hmacDisponibile()) {
+    lastVerdict = 'degradato: HMAC obbligatorio ma chiave non configurata';
+    result.verdict = 'degradato';
+    result.findings.push({
+      type: 'persist_error',
+      detail:
+        'PERSIST_HMAC_REQUIRED attivo ma PERSIST_HMAC_KEY assente: nessuno stato ripristinato (fail-closed), salvataggi non autenticati disabilitati'
+    });
+    return result;
+  }
+
   const main = readJson(statePath);
   let source = statePath;
   let candidate = null;
@@ -178,39 +273,75 @@ function load() {
   const fileChecksum = candidate.checksum;
   const state = payload && typeof payload === 'object' ? payload : null;
 
-  if (!state) {
-    // La quarantena opera sul file EFFETTIVAMENTE SELEZIONATO (source), non
-    // sempre su state.json (fix recupero da .tmp): quando il candidato e' il
-    // file temporaneo, rinominare statePath fallirebbe (ENOENT se assente) o
-    // sposterebbe il file sbagliato, lasciando il .tmp corrotto selezionabile
-    // a ogni avvio (recupero fallito ripetuto). Nessuna sovrascrittura di
-    // prove preesistenti: se la destinazione esiste, si aggiunge un suffisso.
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    let destinazione = `${source}.corrupt-${stamp}`;
-    let suffisso = 0;
-    while (fs.existsSync(destinazione) && suffisso < 1000) {
-      suffisso += 1;
-      destinazione = `${source}.corrupt-${stamp}-${suffisso}`;
-    }
-    try {
-      if (!fs.existsSync(source)) {
-        result.findings.push({
-          type: 'persist_corrupt',
-          detail: `payload dello stato assente o non valido: file sorgente ${path.basename(source)} non piu' presente`
-        });
-      } else {
-        fs.renameSync(source, destinazione);
-        result.findings.push({
-          type: 'persist_corrupt',
-          detail: `payload dello stato assente o non valido: copia conservata in ${path.basename(destinazione)}`
-        });
-      }
-    } catch (err) {
+  // AUTENTICAZIONE HMAC DEL CANDIDATO (Fase 19): la verifica opera sul payload
+  // e sul busto effettivamente selezionati (anche quando il candidato e' il
+  // file temporaneo). La presenza del campo `hmac` è dichiarata anche quando
+  // il valore non è una stringa (nessun bypass di tipo verso l'accettazione
+  // legacy). Nessuna accettazione silenziosa di dati non autenticati: HMAC
+  // alterato/errato -> 'tamper'; file con HMAC ma senza chiave -> 'tamper'
+  // (nessun downgrade automatico); file legacy senza HMAC con chiave
+  // configurata -> 'tamper', salvo migrazione esplicita
+  // PERSIST_HMAC_MIGRATE=legacy.
+  const hmacDichiarato = Boolean(candidate) && candidate.hmac !== undefined && candidate.hmac !== null;
+  if (hmacDichiarato && hmacDisponibile()) {
+    const esito = hmacValido(candidate.payload, candidate.hmac);
+    if (!esito.ok) {
+      const esitoQuarantena = quarantaFile(source, 'suspect');
       result.findings.push({
-        type: 'persist_corrupt',
-        detail: `payload dello stato assente o non valido (copia non rinominabile: ${err.message})`
+        type: 'persist_tamper',
+        detail: `HMAC dello stato non valido (chiave errata, manomissione o payload alterato): ${esitoQuarantena.detail}`
+      });
+      result.verdict = 'tamper';
+      lastVerdict = 'tamper';
+      return result;
+    }
+    if (esito.rotazione) {
+      result.findings.push({
+        type: 'persist_incomplete',
+        detail:
+          'stato firmato con la chiave HMAC precedente: accettato per la rotazione, il prossimo salvataggio completa la rotazione'
       });
     }
+  } else if (hmacDichiarato && !hmacDisponibile()) {
+    const esitoQuarantena = quarantaFile(source, 'suspect');
+    result.findings.push({
+      type: 'persist_tamper',
+      detail: `stato autenticato HMAC ma nessuna chiave configurata: ripristino rifiutato, nessun downgrade automatico (ripristinare PERSIST_HMAC_KEY e rinominare la copia di prova): ${esitoQuarantena.detail}`
+    });
+    result.verdict = 'tamper';
+    lastVerdict = 'tamper';
+    return result;
+  } else if (!hmacDichiarato && hmacDisponibile()) {
+    if (config.persist.hmacMigrate === 'legacy') {
+      result.findings.push({
+        type: 'persist_incomplete',
+        detail:
+          'stato legacy senza HMAC accettato per la migrazione esplicita (PERSIST_HMAC_MIGRATE=legacy): il prossimo salvataggio firma con HMAC'
+      });
+    } else {
+      const esitoQuarantena = quarantaFile(source, 'suspect');
+      result.findings.push({
+        type: 'persist_tamper',
+        detail: `stato legacy senza HMAC mentre PERSIST_HMAC_KEY e' configurata: migrazione esplicita richiesta (PERSIST_HMAC_MIGRATE=legacy), nessun downgrade automatico: ${esitoQuarantena.detail}`
+      });
+      result.verdict = 'tamper';
+      lastVerdict = 'tamper';
+      return result;
+    }
+  }
+
+  if (!state) {
+    // La quarantena (quarantaFile) opera sul file EFFETTIVAMENTE SELEZIONATO
+    // (source), non sempre su state.json (fix recupero da .tmp): quando il
+    // candidato e' il file temporaneo, rinominare statePath fallirebbe (ENOENT
+    // se assente) o sposterebbe il file sbagliato. Nessuna sovrascrittura di
+    // prove preesistenti (suffisso progressivo) e nessuna evidenza perduta se
+    // la rinomina fallisce.
+    const esitoQuarantena = quarantaFile(source, 'corrupt');
+    result.findings.push({
+      type: 'persist_corrupt',
+      detail: `payload dello stato assente o non valido: ${esitoQuarantena.detail}`
+    });
     result.verdict = 'corrupt';
     lastVerdict = 'corrupt';
     return result;
@@ -300,15 +431,11 @@ function load() {
   }
 
   if (verdict === 'tamper') {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    try {
-      fs.renameSync(source === statePath ? statePath : `${statePath}.tmp`, `${statePath}.suspect-${stamp}`);
-      (tamperFinding || result.findings[result.findings.length - 1]).detail +=
-        ` · copia di prova conservata in state.json.suspect-${stamp}`;
-    } catch (err) {
-      (tamperFinding || result.findings[result.findings.length - 1]).detail +=
-        ` · copia di prova non rinominabile: ${err.message}`;
-    }
+    // Quarantena condivisa (Fase 19): stesso meccanismo anti-collisione e
+    // stessa semantica del ramo corrupt, sul file effettivamente selezionato.
+    const esitoQuarantena = quarantaFile(source, 'suspect');
+    (tamperFinding || result.findings[result.findings.length - 1]).detail +=
+      ` · copia di prova: ${esitoQuarantena.detail}`;
   }
 
   result.verdict = verdict;
@@ -339,10 +466,22 @@ function buildState() {
 
 function save() {
   if (!ensureDir()) return false;
+  // FAIL-CLOSED (Fase 19): con HMAC obbligatorio ma chiave assente non vengono
+  // scritti stati non autenticabili (il prossimo load li rifiuterebbe).
+  if (config.persist.hmacRequired && !hmacDisponibile()) {
+    saveErrors += 1;
+    console.error('[PERSIST] salvataggio rifiutato: HMAC obbligatorio ma chiave non configurata');
+    return false;
+  }
   const { payload, checksum } = buildState();
   const anchor = { ...protocol.currentAnchor(), stateChecksum: checksum, savedAt: new Date().toISOString() };
   try {
-    writeAtomic(statePath, JSON.stringify({ checksum, payload }));
+    const busto = { checksum, payload };
+    if (hmacDisponibile()) {
+      // La chiave non entra mai nel file: solo il digest HMAC del payload.
+      busto.hmac = hmacDi(payload, config.persist.hmacKey.value);
+    }
+    writeAtomic(statePath, JSON.stringify(busto));
     writeAtomic(anchorPath, JSON.stringify(anchor));
     fsyncDir(config.persist.dir);
     lastSavedAt = new Date().toISOString();
@@ -399,3 +538,7 @@ function stat() {
 }
 
 module.exports = { load, save, saveSoon, saveNow, start, stop, registerCollector, registerValidator, stat };
+
+// Funzioni esposte per i TEST (non enumerate: non fanno parte dell'API pubblica).
+Object.defineProperty(module.exports, 'quarantaFile', { value: quarantaFile, enumerable: false });
+Object.defineProperty(module.exports, 'hmacDi', { value: hmacDi, enumerable: false });

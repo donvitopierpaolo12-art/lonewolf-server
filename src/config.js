@@ -90,6 +90,45 @@ function envJson(name) {
   }
 }
 
+// CHIAVE HMAC DELLA PERSISTENZA (Fase 19): PERSIST_HMAC_KEY abilita
+// l'autenticazione crittografica dello stato salvato (HMAC-SHA256 con chiave
+// ESTERNA al file, mai persistita ne' loggata). Regole:
+//   - assente/vuota -> { value: null } (funzionamento legacy a checksum);
+//   - presente ma troppo corta (< 32 caratteri) -> ERRORE fail-fast: una
+//     chiave debole NON viene degradata silenziosamente a checksum semplice
+//     (nessuna accettazione silenziosa di dati non autenticati);
+//   - PERSIST_HMAC_KEY_PREVIOUS: chiave precedente per la ROTAZIONE (accetta
+//     gli stati ancora firmati con la vecchia chiave e completa la rotazione
+//     al primo salvataggio con la nuova).
+const HMAC_KEY_MIN_LENGTH = 32;
+function parseHmacKey(name, raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { value: null, invalid: null };
+  }
+  const value = String(raw);
+  if (value.length < HMAC_KEY_MIN_LENGTH) {
+    throw new Error(
+      `${name} non valida: lunghezza ${value.length} inferiore al minimo di ${HMAC_KEY_MIN_LENGTH} caratteri`
+    );
+  }
+  return { value, invalid: null };
+}
+
+function parseHmacRequired(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return false;
+  const value = String(raw).trim().toLowerCase();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`PERSIST_HMAC_REQUIRED non valido: "${raw}" (valori ammessi: true, false)`);
+}
+
+function parseHmacMigrate(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const value = String(raw).trim().toLowerCase();
+  if (value === 'legacy') return 'legacy';
+  throw new Error(`PERSIST_HMAC_MIGRATE non valido: "${raw}" (unico valore ammesso: legacy)`);
+}
+
 // ============================================================
 // VALIDAZIONE RIGOROSA DI AI_PROVIDERS (Fase 17.1).
 // Prima: JSON malformato -> oggetto sentinella {__invalid} -> di fatto
@@ -441,7 +480,19 @@ const config = {
       def: 5000,
       min: 100,
       max: 600000
-    })
+    }),
+    // Fase 19: autenticazione HMAC dello stato persistito (chiave mai salvata
+    // nel file di stato ne' loggata) + rotazione + migrazione esplicita.
+    hmacKey: parseHmacKey('PERSIST_HMAC_KEY', process.env.PERSIST_HMAC_KEY),
+    hmacKeyPrevious: parseHmacKey('PERSIST_HMAC_KEY_PREVIOUS', process.env.PERSIST_HMAC_KEY_PREVIOUS),
+    // Fail-closed quando HMAC e' obbligatorio: con PERSIST_HMAC_REQUIRED=true
+    // e chiave assente, nessuno stato viene ripristinato e nessun salvataggio
+    // non autenticato viene scritto (il server resta operativo in degrado).
+    hmacRequired: parseHmacRequired(process.env.PERSIST_HMAC_REQUIRED),
+    // Migrazione esplicita dei dati legacy (solo checksum, senza HMAC): senza
+    // questo flag un file senza HMAC non viene accettato quando una chiave e'
+    // configurata (nessun downgrade automatico, nessuna accettazione silenziosa).
+    hmacMigrate: parseHmacMigrate(process.env.PERSIST_HMAC_MIGRATE)
   }
 };
 
@@ -454,6 +505,8 @@ Object.defineProperty(module.exports, 'strictInt', { value: strictInt, enumerabl
 Object.defineProperty(module.exports, 'parseTrustProxy', { value: parseTrustProxy, enumerable: false });
 Object.defineProperty(module.exports, 'parseMaxPayloadBytes', { value: parseMaxPayloadBytes, enumerable: false });
 Object.defineProperty(module.exports, 'parseProvidersEnv', { value: parseProvidersEnv, enumerable: false });
+Object.defineProperty(module.exports, 'parseHmacKey', { value: parseHmacKey, enumerable: false });
+Object.defineProperty(module.exports, 'HMAC_KEY_MIN_LENGTH', { value: HMAC_KEY_MIN_LENGTH, enumerable: false });
 Object.defineProperty(module.exports, 'AI_PROVIDERS_LIMITS', {
   value: Object.freeze({
     timeoutMin: PROVIDER_TIMEOUT_MIN,

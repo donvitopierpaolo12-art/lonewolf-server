@@ -1,5 +1,6 @@
 const config = require('../config');
 const security = require('../security/security');
+const persist = require('../persist/stateStore');
 const crypto = require('crypto');
 const { isValidIp } = require('../utils/netip');
 
@@ -9,19 +10,132 @@ const ROLE_LEVELS = { viewer: 1, operator: 2, admin: 3 };
 
 const keys = new Map(); // hash -> ruolo
 const keyUsage = new Map(); // hash -> { count, lastAt }
+const revoked = new Set(); // hash revocati a runtime (persistiti nello stato)
+let keysVersion = 0;
+const REVOKED_CAP = 1000;
 
 function hashKey(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex');
 }
 
-function loadKeys() {
-  const raw = config.auth.apiKeys;
+function idDaHash(hash) {
+  return `key-${hash.slice(0, 12)}`;
+}
+
+function loadKeys(sorgente) {
+  const raw = sorgente !== undefined ? sorgente : config.auth.apiKeys;
   if (!raw || raw.__invalid) return;
   for (const [key, role] of Object.entries(raw)) {
     if (typeof key !== 'string' || key.length < 8) continue;
     if (!ROLE_LEVELS[role]) continue;
     keys.set(hashKey(key), role);
   }
+}
+
+// ============================================================
+// GESTIONE RUNTIME DELLE CHIAVI (Fase 19): revoca immediata e aggiornamento
+// senza riavvio. Le chiavi restano SEMPRE solo come hash SHA-256; la revoca
+// vince su qualsiasi ri-configurazione (una chiave revocata non torna valida
+// finche' non viene rimossa dalla lista con revokeKey(id, { ripristina }))
+// e viene PERSISTITA nello stato: dopo un riavvio resta revocata (default
+// sicuro). Nessun segreto negli eventi: solo l'id pubblico (prefisso hash).
+// Le operazioni sono sincrone su Map/Set: atomiche rispetto al ciclo di
+// eventi Node, nessuna richiesta puo' leggere uno stato intermedio.
+// ============================================================
+function revokeKey(idOrRaw, opzioni) {
+  const ripristina = Boolean(opzioni && opzioni.ripristina);
+  let hash = null;
+  if (typeof idOrRaw !== 'string' || idOrRaw.trim() === '') {
+    return { ok: false, reason: 'id mancante o non valido' };
+  }
+  const input = idOrRaw.trim();
+  if (/^key-[0-9a-f]{12}$/.test(input)) {
+    const prefisso = input.slice(4);
+    for (const h of keys.keys()) {
+      if (h.startsWith(prefisso)) {
+        hash = h;
+        break;
+      }
+    }
+    if (!hash) {
+      for (const h of revoked) {
+        if (h.startsWith(prefisso)) {
+          hash = h;
+          break;
+        }
+      }
+    }
+    if (!hash) return { ok: false, reason: 'chiave non trovata' };
+  } else if (/^[0-9a-f]{64}$/.test(input)) {
+    hash = input;
+  } else {
+    hash = hashKey(input);
+  }
+  if (ripristina) {
+    if (!revoked.delete(hash)) return { ok: false, reason: 'chiave non revocata' };
+    keysVersion += 1;
+    security.noteSystemEvent('auth_key_ripristinata', idDaHash(hash));
+    return { ok: true, id: idDaHash(hash), ripristinata: true };
+  }
+  if (revoked.has(hash)) return { ok: true, id: idDaHash(hash), giaRevocata: true };
+  if (revoked.size >= REVOKED_CAP) {
+    return { ok: false, reason: 'lista di revoca satura' };
+  }
+  revoked.add(hash);
+  keyUsage.delete(hash);
+  keysVersion += 1;
+  security.noteSystemEvent('auth_key_revocata', idDaHash(hash));
+  return { ok: true, id: idDaHash(hash) };
+}
+
+// Aggiorna il set attivo LEGGENDO DI NUOVO l'ambiente (rotazione senza
+// riavvio): le hash revocati restano revocati (la revoca vince sempre).
+function reloadKeys() {
+  let parsed = null;
+  const raw = process.env.LONEWOLF_API_KEYS;
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return { ok: false, reason: 'LONEWOLF_API_KEYS non e JSON valido' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'LONEWOLF_API_KEYS non e un oggetto' };
+    }
+  }
+  keys.clear();
+  loadKeys(parsed);
+  keysVersion += 1;
+  security.noteSystemEvent('auth_keys_reload', `attive: ${keys.size}`);
+  return { ok: true, version: keysVersion, active: keys.size };
+}
+
+function keysSnapshot() {
+  return {
+    version: keysVersion,
+    active: [...keys.entries()].map(([hash, role]) => ({ id: idDaHash(hash), role })),
+    revoked: [...revoked].map((hash) => idDaHash(hash))
+  };
+}
+
+// PERSISTENZA DELLE REVOCHE (Fase 19): la lista delle hash revocati entra
+// nello stato (sezione 'auth') e viene ripristinata all'avvio: una chiave
+// revocata resta tale anche dopo un riavvio. Vecchi stati senza sezione 'auth'
+// restano perfettamente compatibili (nessuna sezione -> nessun ripristino).
+function collect() {
+  return { revoked: [...revoked], version: keysVersion };
+}
+
+function restore(data) {
+  if (!data || !Array.isArray(data.revoked)) return false;
+  revoked.clear();
+  for (const hash of data.revoked) {
+    if (typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash) && revoked.size < REVOKED_CAP) {
+      revoked.add(hash);
+    }
+  }
+  keysVersion += 1;
+  return true;
 }
 
 function identityFromRequest(req) {
@@ -32,6 +146,13 @@ function identityFromRequest(req) {
   const keyHeader = String(req.get(config.auth.keyHeader) || '');
   if (keyHeader) {
     const hash = hashKey(keyHeader);
+    // Revoca (Fase 19): verificata a OGNI richiesta, prima di qualunque uso:
+    // una chiave revocata non viene mai piu' accettata, nemmeno dopo un
+    // reload o un riavvio (la revoca e' persistita).
+    if (revoked.has(hash)) {
+      security.noteSystemEvent('auth_key_rivocata_usata', idDaHash(hash));
+      return { role: null, via: 'api_key_revocata', id: null };
+    }
     const role = keys.get(hash);
     if (role) {
       const usage = keyUsage.get(hash) || { count: 0, lastAt: 0 };
@@ -103,5 +224,25 @@ function snapshot() {
 
 loadKeys();
 
+persist.registerCollector('auth', collect);
+persist.registerValidator('auth', (data) =>
+  Boolean(
+    data &&
+    Array.isArray(data.revoked) &&
+    data.revoked.length <= REVOKED_CAP &&
+    data.revoked.every((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
+  )
+);
+
 // Re-export di isValidIp (implementazione in src/utils/netip.js) per compatibilità con l'API pubblica.
-module.exports = { requireRole, identityFromRequest, snapshot, isValidIp, ROLE_LEVELS };
+module.exports = {
+  requireRole,
+  identityFromRequest,
+  snapshot,
+  isValidIp,
+  ROLE_LEVELS,
+  revokeKey,
+  reloadKeys,
+  keysSnapshot,
+  restore
+};

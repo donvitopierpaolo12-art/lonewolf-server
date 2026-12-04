@@ -2,6 +2,7 @@ const app = require('./src/app');
 const config = require('./src/config');
 const metrics = require('./src/metrics/metrics');
 const security = require('./src/security/security');
+const auth = require('./src/auth/auth');
 const agents = require('./src/agents');
 const persist = require('./src/persist/stateStore');
 const sseClients = require('./src/sse/clients');
@@ -19,6 +20,7 @@ if (persisted.data) {
   tools.restore(persisted.data);
   orchestrator.restore(persisted.data.orchestrator);
   monitoring.restore(persisted.data.alerts);
+  if (persisted.data.auth) auth.restore(persisted.data.auth);
 }
 persisted.findings.forEach((finding) => security.noteSystemEvent(finding.type, finding.detail));
 
