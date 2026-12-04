@@ -4,25 +4,41 @@ const helmet = require('helmet');
 const apiRouter = require('./routes/api');
 const security = require('./security/security');
 const tracker = require('./middleware/requestTracker');
+const cors = require('./middleware/cors');
 const { notFoundHandler, errorHandler } = require('./middleware/errors');
+const aiRouter = require('./routes/ai');
+const toolsRouter = require('./routes/tools');
+const orchestratorRouter = require('./routes/orchestrator');
+const monitoringRouter = require('./routes/monitoring');
+const config = require('./config');
 
 const app = express();
 
+if (config.security.trustProxy) {
+  // Dietro reverse proxy: fa derivare req.ip da X-Forwarded-For solo da hop fidati
+  app.set('trust proxy', config.security.trustProxy === 'loopback' ? 'loopback' : config.security.trustProxy);
+}
+
 app.disable('x-powered-by');
-app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      styleSrc: ["'self'"],
-      scriptSrc: ["'self'"],
-      connectSrc: ["'self'"],
-      imgSrc: ["'self'", 'data:']
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        connectSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:']
+      }
     }
-  }
-}));
+  })
+);
 
-app.use(express.json({ limit: '100kb' }));
+// Limite payload configurabile via MAX_PAYLOAD_BYTES (Fase 17): prima la
+// variabile era validata ma IGNORATA (limit cablato a '100kb').
+app.use(express.json({ limit: config.security.maxPayloadBytes }));
 
+app.use(cors.middleware);
 app.use(security.guard);
 app.use(tracker.middleware);
 
@@ -33,6 +49,10 @@ app.get('/', (req, res) => {
 });
 
 app.use('/api', apiRouter);
+app.use('/api/ai', aiRouter);
+app.use('/api/tools', toolsRouter);
+app.use('/api/orchestrator', orchestratorRouter);
+app.use('/api/monitoring', monitoringRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

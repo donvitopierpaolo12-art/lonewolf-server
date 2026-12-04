@@ -1,8 +1,14 @@
 const eventBus = require('../events/eventBus');
 const persist = require('../persist/stateStore');
 const protocol = require('./protocol');
+const governance = require('./governance');
+const crossReview = require('./crossReview');
+const taskPlanner = require('./taskPlanner');
 const core = require('./core');
 const guard = require('./guard');
+// La registrazione degli agenti nella governance avviene al caricamento del
+// modulo governance (chiamante 'system'): nessun agente puo auto-registrarsi
+// o mutare il proprio ruolo a runtime.
 
 let running = false;
 let sessionSeq = 0;
@@ -49,7 +55,11 @@ function pushState(immediate = false) {
   eventBus.publish('agents', {
     scope: 'snapshot',
     core: { status: core.status.status, activity: core.status.currentActivity },
-    guard: { status: guard.status.status, activity: guard.status.currentActivity, threatLevel: guard.status.threatLevel }
+    guard: {
+      status: guard.status.status,
+      activity: guard.status.currentActivity,
+      threatLevel: guard.status.threatLevel
+    }
   });
 }
 
@@ -74,7 +84,10 @@ function snapshot() {
     core: core.snapshot(),
     guard: guard.snapshot(),
     comms: protocol.recent(20),
-    commsTotal: protocol.count()
+    commsTotal: protocol.count(),
+    governance: governance.snapshot(),
+    taskPlanner: taskPlanner.snapshot(),
+    crossReview: crossReview.snapshot()
   };
 }
 
@@ -87,4 +100,15 @@ function restore(data, verdict) {
 persist.registerCollector('guard', guard.collect);
 persist.registerValidator('guard', (data) => Boolean(data && guard.chainValid(data.registry)));
 
-module.exports = { start, stop, snapshot, restore, startPublisher, stopPublisher, pushState };
+module.exports = {
+  start,
+  stop,
+  snapshot,
+  restore,
+  startPublisher,
+  stopPublisher,
+  pushState,
+  governance,
+  crossReview,
+  taskPlanner
+};

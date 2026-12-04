@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Principio del minimo privilegio: la CI legge soltanto il codice e non ha
+# bisogno di permessi di scrittura sul token GITHUB_TOKEN.
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Installa dipendenze
+        run: npm ci
+
+      - name: Lint (ESLint)
+        run: npx eslint .
+
+      - name: Formatting check (Prettier)
+        run: npx prettier --check src tests eslint.config.js
+
+      - name: Audit dipendenze (critiche bloccanti)
+        run: npm audit --audit-level=critical
+
+      - name: Test unitari
+        run: |
+          node tests/tools.test.js
+          node tests/ai.test.js
+          node tests/aiProvider.test.js
+          node tests/aiReasoningRetry.test.js
+          node tests/config.test.js
+          node tests/security.test.js
+          node tests/securityUnblock.test.js
+          node tests/hardening.test.js
+          node tests/hardening2.test.js
+          node tests/hardening3.test.js
+          node tests/hardening4.test.js
+          node tests/hardening5.test.js
+          node tests/hardening6.test.js
+          node tests/audit.test.js
+          node tests/orchestrator.test.js
+          node tests/governance.test.js
+          node tests/crossReview.test.js
+          node tests/taskPlanner.test.js
+          node tests/planRunner.test.js
+          node tests/intelligence_chain.test.js
+
+      - name: Test integrazione (server dedicato)
+        env:
+          ADMIN_TOKEN: lw-admin-TEST
+          PORT: '3000'
+        # node server.js direttamente (non npm start): il kill deve colpire il PID
+        # del processo node, non quello di npm che non propaga il segnale al figlio.
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" node server.js &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://localhost:3000/api/status 30000
+          ADMIN_TOKEN=lw-admin-TEST node tests/integration.test.js
+          ADMIN_TOKEN=lw-admin-TEST node tests/agents.test.js
+          kill $SERVER_PID || true
+
+      - name: Test E2E conferme ToolPlus (server autonomi, scenari A-F)
+        run: node tests/confirmations_e2e.test.js
+
+      - name: Test persistenza e recovery (server autonomi)
+        run: |
+          node tests/restart.test.js
+          node tests/errors.test.js
+
+      - name: Test carico SSE (server dedicato)
+        env:
+          ADMIN_TOKEN: lw-admin-TEST
+          PORT: '3000'
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-load" node server.js &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://localhost:3000/api/status 30000
+          node tests/load_sse.test.js
+          kill $SERVER_PID || true
+
+      - name: Verifica avvio e arresto controllato
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lonewolf-boot" ADMIN_TOKEN=lw-admin-TEST PORT=3210 node server.js &
+          SERVER_PID=$!
+          node tests/wait_for_server.js http://localhost:3210/api/status 30000
+          kill -TERM $SERVER_PID
+          wait $SERVER_PID
+          echo "Avvio e arresto controllato OK"

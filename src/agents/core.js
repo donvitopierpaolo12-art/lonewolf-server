@@ -75,7 +75,9 @@ function onMetricsEvent(event) {
     }
 
     if (tick % 3 === 0) {
-      setActivity(`analisi periodica n.${tick}: richieste=${m.requests.total} · liv. minaccia GUARD=${guard.status.threatLevel}`);
+      setActivity(
+        `analisi periodica n.${tick}: richieste=${m.requests.total} · liv. minaccia GUARD=${guard.status.threatLevel}`
+      );
     }
 
     if (tick % 5 === 0) {
@@ -106,10 +108,18 @@ function onThreatReport(payload, from) {
   if (payload.level === 'CRITICO' && payload.source) {
     status.containmentRequests += 1;
     const decision = security.requestContainment(payload.source, 'LONEWOLF CORE');
-    finding('CRITICO', 'contenimento', `${from} segnala minaccia CRITICA da ${payload.source} → security: ${decision.decision}`);
+    finding(
+      'CRITICO',
+      'contenimento',
+      `${from} segnala minaccia CRITICA da ${payload.source} → security: ${decision.decision}`
+    );
     logHotspot(`containment: ${payload.source} → ${decision.decision}`);
   } else {
-    finding(payload.level === 'ALLERTA' ? 'ALLERTA' : 'ATTENZIONE', 'report_guard', `${from}: ${payload.rule || payload.level} · ${payload.windowEvents || 0} eventi nella finestra`);
+    finding(
+      payload.level === 'ALLERTA' ? 'ALLERTA' : 'ATTENZIONE',
+      'report_guard',
+      `${from}: ${payload.rule || payload.level} · ${payload.windowEvents || 0} eventi nella finestra`
+    );
   }
   setActivity(`gestione threat_report da ${from}`);
 }
@@ -242,6 +252,13 @@ function restore(data) {
 }
 
 persist.registerCollector('core', collect);
-persist.registerValidator('core', (data) => Boolean(data && (Number.isFinite(Number(data.containmentRequests)) || Array.isArray(data.findings) || Array.isArray(data.hotspotLog))));
+persist.registerValidator('core', (data) =>
+  Boolean(
+    data &&
+    (Number.isFinite(Number(data.containmentRequests)) ||
+      Array.isArray(data.findings) ||
+      Array.isArray(data.hotspotLog))
+  )
+);
 
 module.exports = { start, stop, snapshot, status, collect, restore };

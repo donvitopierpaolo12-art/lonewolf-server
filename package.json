@@ -1,24 +1,45 @@
 {
   "name": "lonewolf-server",
-  "version": "1.0.0",
-  "description": "LONEWOLF SERVER - Pannello di controllo web con server Express integrato",
+  "version": "2.7.3",
+  "description": "LONEWOLF SERVER - Piattaforma AI modulare, multi-agente, sicura e monitorabile",
   "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node tests/integration.test.js",
     "test:agents": "node tests/agents.test.js",
     "test:restart": "node tests/restart.test.js",
-    "test:errors": "node tests/errors.test.js"
+    "test:errors": "node tests/errors.test.js",
+    "test:unit": "node tests/tools.test.js && node tests/ai.test.js && node tests/security.test.js && node tests/orchestrator.test.js",
+    "test:load": "node tests/load_sse.test.js",
+    "test:hardening3": "node tests/hardening3.test.js",
+    "test:hardening4": "node tests/hardening4.test.js",
+    "test:hardening5": "node tests/hardening5.test.js",
+    "test:hardening6": "node tests/hardening6.test.js",
+    "test:audit": "node tests/audit.test.js",
+    "lint": "eslint .",
+    "format:check": "prettier --check src tests eslint.config.js",
+    "format": "prettier --write src tests eslint.config.js"
   },
   "keywords": [
     "express",
     "dashboard",
-    "server"
+    "server",
+    "ai",
+    "multi-agent"
   ],
   "license": "MIT",
   "dependencies": {
     "express": "^4.21.2",
     "helmet": "^8.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.18.0",
+    "eslint": "^9.18.0",
+    "globals": "^15.15.0",
+    "prettier": "^3.10.2"
   }
 }

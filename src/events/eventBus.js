@@ -30,7 +30,10 @@ class EventBus extends EventEmitter {
         console.error(`[BUS] errore listener su "${type}": ${err && err.message ? err.message : err}`);
       }
     }
-    if (firstError) {
+    if (firstError && type !== 'bus_error') {
+      // Un errore su 'bus_error' NON viene ripubblicato: un listener che fallisce
+      // sistematicamente sugli eventi di errore creerebbe un loop infinito
+      // (Fase 18). L'errore e' gia' contato in listenerErrors e loggato.
       const message = String(firstError && firstError.message ? firstError.message : firstError);
       const source = type;
       setImmediate(() => {
