@@ -19,7 +19,12 @@ if (!lockIstanza.ok) {
   console.error(`[ERRORE] ${lockIstanza.reason}: LONEWOLF SERVER supporta una sola istanza per DATA_DIR.`);
   process.exit(1);
 }
-if (lockIstanza.saltato) console.warn(`[AVVISO] lock istanza saltato: ${lockIstanza.saltato}`);
+if (lockIstanza.saltato) {
+  // Modalita' degradata SEGNALE (Fase 20.1): senza lock non c'e' single-instance
+  // garantita; lo stato degradato resta visibile negli eventi di sicurezza.
+  console.warn(`[AVVISO] lock istanza saltato: ${lockIstanza.saltato}`);
+  security.noteSystemEvent('lock_istanza_saltato', lockIstanza.saltato);
+}
 
 const persisted = persist.load();
 if (persisted.data) {
@@ -56,38 +61,98 @@ const server = app.listen(config.port, config.host, () => {
 });
 
 let shuttingDown = false;
+let lockRilasciato = false;
+
+// IL LOCK VIENE RILASCIATO SOLO ALLA FINE (Fase 20.1): finché il processo sta
+// chiudendo servizi, scrivendo lo stato finale o drenando le connessioni, un
+// eventuale secondo processo NON puo' acquisire il lock e partire. Il rilascio
+// avviene in un unico punto, subito prima di exit, protetto da un flag
+// idempotente (chiamate multiple a shutdown / timeout di sicurezza non
+// causano doppio rilascio); se il rilascio stesso fallisce, l'errore viene
+// registrato MA il lock stantio verra' comunque reclamato dal prossimo avvio
+// (il pid del possessore non sara' piu' vivo).
+function rilasciaLockEdEsci(exitCode, messaggio) {
+  if (!lockRilasciato) {
+    lockRilasciato = true;
+    try {
+      persist.rilasciaLockIstanza();
+    } catch (err) {
+      console.error(`[ARRESTO] rilascio lock istanza: ${err.message}`);
+    }
+  }
+  if (messaggio) console.log(messaggio);
+  process.exit(exitCode);
+}
 
 function shutdown(signal, options = {}) {
-  try {
-    persist.rilasciaLockIstanza();
-  } catch (err) {
-    console.error(`[ARRESTO] rilascio lock istanza: ${err.message}`);
-  }
   const exitCode = options.exitCode || 0;
   if (shuttingDown) {
-    process.exit(exitCode);
+    // Secondo segnale: uscita forzata; il lock viene rilasciato in questo
+    // punto perche' il processo sta per cessare OGNI attivita' (il flag
+    // idempotente evita doppio rilascio se il primo percorso lo avesse gia'
+    // fatto).
+    rilasciaLockEdEsci(exitCode);
     return;
   }
   shuttingDown = true;
   console.log(`\n[${signal}]${options.reason ? ` (${options.reason})` : ''} Chiusura del server in corso...`);
-  try { orchestrator.stop(); } catch (err) { console.error(`[ARRESTO] orchestratore: ${err.message}`); }
-  try { monitoring.stop(); } catch (err) { console.error(`[ARRESTO] alert engine: ${err.message}`); }
-  try { agents.stop(); } catch (err) { console.error(`[ARRESTO] agenti: ${err.message}`); }
-  try { agents.stopPublisher(); } catch (err) { console.error(`[ARRESTO] publisher: ${err.message}`); }
-  try { metrics.stop(); } catch (err) { console.error(`[ARRESTO] metriche: ${err.message}`); }
-  try { sseClients.closeAll(); } catch (err) { console.error(`[ARRESTO] SSE: ${err.message}`); }
-  try { persist.saveNow(); } catch (err) { console.error(`[ARRESTO] persistenza: ${err.message}`); }
-  try { persist.stop(); } catch (err) { console.error(`[ARRESTO] timer persistenza: ${err.message}`); }
+  try {
+    orchestrator.stop();
+  } catch (err) {
+    console.error(`[ARRESTO] orchestratore: ${err.message}`);
+  }
+  try {
+    monitoring.stop();
+  } catch (err) {
+    console.error(`[ARRESTO] alert engine: ${err.message}`);
+  }
+  try {
+    agents.stop();
+  } catch (err) {
+    console.error(`[ARRESTO] agenti: ${err.message}`);
+  }
+  try {
+    agents.stopPublisher();
+  } catch (err) {
+    console.error(`[ARRESTO] publisher: ${err.message}`);
+  }
+  try {
+    metrics.stop();
+  } catch (err) {
+    console.error(`[ARRESTO] metriche: ${err.message}`);
+  }
+  try {
+    sseClients.closeAll();
+  } catch (err) {
+    console.error(`[ARRESTO] SSE: ${err.message}`);
+  }
+  try {
+    persist.saveNow();
+  } catch (err) {
+    console.error(`[ARRESTO] persistenza: ${err.message}`);
+  }
+  try {
+    persist.stop();
+  } catch (err) {
+    console.error(`[ARRESTO] timer persistenza: ${err.message}`);
+  }
   server.close(() => {
-    console.log('Server chiuso correttamente.');
-    process.exit(exitCode);
+    rilasciaLockEdEsci(exitCode, 'Server chiuso correttamente.');
   });
-  setTimeout(() => process.exit(exitCode), config.persist.shutdownTimeoutMs).unref();
+  setTimeout(
+    () => rilasciaLockEdEsci(exitCode, `Timeout di arresto (${config.persist.shutdownTimeoutMs}ms): uscita forzata.`),
+    config.persist.shutdownTimeoutMs
+  ).unref();
 }
 
 server.on('error', (err) => {
   if (err && err.code === 'EADDRINUSE') {
     console.error(`[ERRORE] Porta ${config.port} già in uso: impossibile avviare il server.`);
+    try {
+      persist.rilasciaLockIstanza();
+    } catch (_) {
+      // rilascio best-effort prima dell'exit per porta occupata
+    }
     process.exit(1);
   }
   console.error(`[ERRORE] Server HTTP: ${err && err.message ? err.message : err}`);

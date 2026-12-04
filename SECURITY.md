@@ -49,11 +49,14 @@ Vulnerabilita: aprire una issue privata o contattare il maintainer. Non aprire i
 - Verifica al load: firma valida -> verdict normale; firma alterata/errata o di tipo errato -> verdict `tamper` + quarantena `state.json.suspect-*` + guard bloccato; ancora senza firma (formato pre-Fase 20) -> accettata SOLO come migrazione segnalata (finding esplicito) e ri-firmata al primo salvataggio; firma con `PERSIST_HMAC_KEY_PREVIOUS` -> accettata per la rotazione con evento.
 - Ordine di scrittura in `save()`: PRIMA l'ancora firmata, POI lo stato (con fsync): dopo un crash l'abbinamento resta coerente (mai stato nuovo con ancora vecchia).
 - **Nessun downgrade**: un'ancora firmata letta senza chiave -> `tamper` (fail-closed); nessuna modalita che accetti silenziosamente dati non autenticati.
+- **Fase 20.1 - anti-downgrade dell'ancora**: con `PERSIST_HMAC_KEY` configurata, un'ancora SENZA firma (campo mancante, `null` o stringa vuota) viene RIFIUTATA (`tamper`) salvo migrazione esplicita `PERSIST_HMAC_MIGRATE=legacy` (unica accettazione, segnalata con finding; il primo salvataggio la firma e il formato legacy smette di essere accettato senza il flag).
 
 ## Istanza singola (Fase 20)
 
 - Un solo processo per `DATA_DIR`: il lock `server.lock` e creato con `O_EXCL`; un secondo avvio concorrente esce con errore esplicito (`istanza gia in uso (pid ...)`) prima di toccare lo stato.
 - Crash-safety: il lock contiene il pid del possessore; se quel processo non e piu vivo il lock stantio viene reclamato automaticamente (i riavvii non restano mai bloccati). Con `DATA_DIR` inutilizzabile il lock viene saltato (il server gira gia in modalita degradata senza persistenza).
+- **Fase 20.1 - recupero atomico e sicuro**: il reclaim avviene con rename verso un claim univoco e riverifica del file SPOSTATO; se un reclaim disloca il lock FRESCO di un altro processo (corsa ABA), il file viene RIPRISTINATO con `link()` (mai sovrascritture) e il creatore che nel frattempo aveva occupato il percorso SI RITIRA (regola di ritiro post-creazione): non possono esistere due istanze che credano di possedere il lock, ne processi che cancellano il lock altrui. Un lock con contenuto illeggibile o pid non valido NON e' considerato obsoleto (fail-closed, rimozione manuale, file conservato).
+- **Fase 20.1 - rilascio a fine shutdown**: il lock viene rilasciato SOLO dopo la chiusura completa del server HTTP e dei servizi (mai all'inizio di `shutdown()`); una seconda istanza non puo' partire mentre la prima sta ancora chiudendo. Con `DATA_DIR` inutilizzabile il lock e' saltato: modalita degradata SEGNALATA con evento `lock_istanza_saltato` e avviso nei log (single-instance NON garantita in quella modalita).
 
 ## Revoca runtime delle chiavi API (Fase 19)
 

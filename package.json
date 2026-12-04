@@ -1,6 +1,6 @@
 {
   "name": "lonewolf-server",
-  "version": "2.0.0",
+  "version": "2.7.1",
   "description": "LONEWOLF SERVER - Piattaforma AI modulare, multi-agente, sicura e monitorabile",
   "main": "server.js",
   "engines": {
@@ -18,6 +18,7 @@
     "test:hardening3": "node tests/hardening3.test.js",
     "test:hardening4": "node tests/hardening4.test.js",
     "test:hardening5": "node tests/hardening5.test.js",
+    "test:hardening6": "node tests/hardening6.test.js",
     "test:audit": "node tests/audit.test.js",
     "lint": "eslint .",
     "format:check": "prettier --check src tests eslint.config.js",

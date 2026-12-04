@@ -104,68 +104,314 @@ function quarantaFile(source, tipo) {
 }
 
 // ============================================================
-// ISTANZA SINGOLA (Fase 20): il design del server e' SINGLE-INSTANCE per
-// DATA_DIR (rate limiting, revoca delle chiavi e stato runtime vivono nella
-// memoria di processo). Un file di lock creato con O_EXCL impedisce avvii
-// concorrenti sullo stesso DATA_DIR, che sarebbero due scrittori sullo stesso
-// stato. Crash-safety: il lock contiene il pid del possessore; se quel processo
-// non e' piu' vivo (crash senza cleanup) il lock STANTIO viene reclamato invece
-// di bloccare per sempre i riavvii. Con DATA_DIR inutilizzabile il lock viene
-// SALTATO: il server gira gia' in modalita' degradata senza persistenza.
+// ISTANZA SINGOLA (Fase 20, protocollo atomico Fase 20.1 rev. 2): il design
+// del server e' SINGLE-INSTANCE per DATA_DIR (rate limiting, revoca delle
+// chiavi e stato runtime vivono nella memoria di processo). Un file di lock
+// creato con O_EXCL impedisce avvii concorrenti sullo stesso DATA_DIR.
+//
+// GARANZIE DEL RECUPERO DEI LOCK STANTII (Fase 20.1 rev. 2):
+// - NESSUN codice esegue unlink/rename sul percorso del lock dopo una semplice
+//   lettura: lo schema read -> check -> unlink (vulnerabile alla corsa in cui
+//   due processi leggono lo stesso lock obsoleto e il secondo cancella il lock
+//   NUOVO del primo) e' stato eliminato.
+// - Il recupero avviene con RENAME ATOMICO del lock verso un file-claim
+//   univoco: solo UN processo per generazione di lock puo' spostare il file
+//   (gli altri ottengono ENOENT e ripetono la verifica senza distruggere
+//   nulla). Chi vince il rename RILEGGE il contenuto del file SPOSTATO e
+//   conferma che sia davvero un lock stantio (pid valido e morto) PRIMA di
+//   creare il proprio lock con O_EXCL.
+// - REGOLA DI RITIRO POST-CREAZIONE: subito dopo aver creato il proprio lock
+//   (caso freshness o post-reclaim) il vincitore SCANDISCE gli altri file
+//   'server.lock*': se esiste un pid VIVO (in particolare un lock di un
+//   altro processo dislocato temporaneamente in un claim), il neo-vincitore
+//   si RITIRA (unlink del proprio lock dopo verifica del pid) e viene
+//   rifiutato. Questa regola chiude la corsa in cui un reclaim disloca il
+//   lock FRESCO di un altro processo (ABA) e un terzo processo occupa il
+//   percorso nel vuoto transitorio: non possono esistere due credenti
+//   contemporanei, perche' chi crea mentre un lock vivo e' dislocato si
+//   ritira sempre.
+// - RIPRISTINO ABA: se il file spostato risulta di un possessore VIVO, viene
+//   RIPRISTINATO con link() atomico (mai sovrascrittura: con EEXIST nessun
+//   clobber) e il tentativo fallisce senza effetti distruttivi. Se il
+//   percorso e' momentaneamente occupato da un creatore che poi si ritira
+//   (regola di ritiro), il ripristino viene ritentato a intervalli fissi con
+//   tetto temporale; in caso di esaurimento il claim resta sul disco come
+//   prova INTATTA del lock dislocato (fail-closed: nessun altro processo
+//   potra' creare un lock finche' quel pid vivo esiste, quindi non possono
+//   esserci due istanze).
+// - Un lock con contenuto illeggibile o con pid non valido NON e' considerato
+//   stantio (fail-closed): richiede rimozione manuale documentata.
+// - Loop con tetto fisso: nessuna attesa infinita.
+// Con DATA_DIR inutilizzabile il lock viene SALTATO: modalita' degradata
+// esplicitamente segnalata (evento 'lock_istanza_saltato'), MAI presentata
+// come single-instance garantita.
 // ============================================================
 const lockIstanzaPath = path.join(config.persist.dir, 'server.lock');
+const LOCK_ATTESA_RIPRISTINO_MS = 1500;
+const LOCK_TICK_RIPRISTINO_MS = 40;
+const LOCK_TENTATIVI_MAX = 6;
+
+function leggiLockIstanza(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
+function pidLockVivo(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+function scriviLockIstanza() {
+  const fd = fs.openSync(lockIstanzaPath, 'wx', 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify({ pid: process.pid, bootId: eventBus.bootId, at: new Date().toISOString() }));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function attesaLockSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Scansiona gli altri file 'server.lock*' del DATA_DIR. Ritorna i possessori
+// VIVI e i file non verificabili (malformati: blocco conservativo). I claim
+// orfani di un possessore morto vengono rimossi (best effort): nessuno puo'
+// piu' rivendicarli e non sono prova di alcun possessore vivo.
+function altriLockVivi(escludi) {
+  let nomi = [];
+  try {
+    nomi = fs.readdirSync(config.persist.dir).filter((f) => f.startsWith('server.lock'));
+  } catch (_) {
+    return { vivi: [], malformati: [] };
+  }
+  const vivi = [];
+  const malformati = [];
+  for (const nome of nomi) {
+    const pieno = path.join(config.persist.dir, nome);
+    if (pieno === escludi) continue;
+    const contenuto = leggiLockIstanza(pieno);
+    if (!contenuto || !Number.isInteger(contenuto.pid)) {
+      malformati.push(pieno);
+      continue;
+    }
+    if (contenuto.pid === process.pid) {
+      // Il NOSTRO pid in un claim: e' il nostro stesso lock dislocato in
+      // transito (un reclaim lo sta ripristinando sul percorso). Non e' un
+      // possessore estraneo: non blocca, il ripristino lo riporta al suo
+      // posto e nel frattempo il claim con pid vivo impedisce ad altri di
+      // creare (regola di ritiro).
+      continue;
+    }
+    if (pidLockVivo(contenuto.pid) === true) {
+      vivi.push({ file: pieno, pid: contenuto.pid });
+      continue;
+    }
+    if (nome.includes('.claim-')) {
+      try {
+        fs.unlinkSync(pieno);
+      } catch (_) {
+        // claim orfano non rimuovibile: resta sul disco, nessun impatto
+      }
+    }
+  }
+  return { vivi, malformati };
+}
+
+function ritiraLockProprio() {
+  // Unlink SOLO del proprio lock, dopo verifica del contenuto: mai alla cieca.
+  const contenuto = leggiLockIstanza(lockIstanzaPath);
+  if (!contenuto || contenuto.pid !== process.pid) return false;
+  try {
+    fs.unlinkSync(lockIstanzaPath);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// REGOLA DI RITIRO POST-CREAZIONE: appena creato il proprio lock, nessun altro
+// file 'server.lock*' deve contenere un pid vivo (o un file non verificabile):
+// in caso contrario il lock dislocato di un altro processo e' in transizione e
+// il neo-creatore si RITIRA. Garantisce che non possano esistere due credenti
+// contemporanei anche durante le corse ABA del reclaim.
+function confermaDopoCreazione() {
+  const scanner = altriLockVivi(lockIstanzaPath);
+  if (scanner.vivi.length === 0 && scanner.malformati.length === 0) return { ok: true };
+  ritiraLockProprio();
+  const bloccoVivo = scanner.vivi[0];
+  if (bloccoVivo) {
+    return { ok: false, reason: `istanza già in uso (pid ${bloccoVivo.pid}) su ${config.persist.dir}` };
+  }
+  return {
+    ok: false,
+    reason: `istanza già in uso: lock illeggibile, rimozione manuale richiesta (${scanner.malformati[0]})`
+  };
+}
 
 function acquisisciLockIstanza() {
-  if (!ensureDir()) return { ok: true, saltato: 'DATA_DIR inutilizzabile: lock non applicabile' };
-  for (let tentativo = 0; tentativo < 2; tentativo += 1) {
+  if (!ensureDir())
+    return {
+      ok: true,
+      saltato: 'DATA_DIR inutilizzabile: lock non applicabile (modalita degradata senza single-instance garantita)'
+    };
+  for (let tentativo = 0; tentativo < LOCK_TENTATIVI_MAX; tentativo += 1) {
     try {
-      const fd = fs.openSync(lockIstanzaPath, 'wx', 0o600);
-      try {
-        fs.writeSync(fd, JSON.stringify({ pid: process.pid, bootId: eventBus.bootId, at: new Date().toISOString() }));
-      } finally {
-        fs.closeSync(fd);
-      }
-      return { ok: true };
+      scriviLockIstanza();
     } catch (err) {
       if (err.code !== 'EEXIST') {
-        return { ok: true, saltato: `lock non scrivibile (${err.message}): nessun blocco` };
+        return {
+          ok: true,
+          saltato: `lock non scrivibile (${err.message}): modalita degradata senza single-instance garantita`
+        };
+      }
+      // Percorso occupato: distingui la vacanza transitoria (ENOENT: un altro
+      // processo sta reclamando/ricreando il lock) dal contenuto illeggibile.
+      let grezzo = null;
+      try {
+        grezzo = fs.readFileSync(lockIstanzaPath, 'utf8');
+      } catch (errLettura) {
+        if (errLettura.code === 'ENOENT') continue; // in transizione: si riverifica
+        return {
+          ok: true,
+          saltato: `lock non leggibile (${errLettura.message}): modalita degradata senza single-instance garantita`
+        };
       }
       let possessore = null;
       try {
-        possessore = JSON.parse(fs.readFileSync(lockIstanzaPath, 'utf8'));
+        possessore = JSON.parse(grezzo);
       } catch (_) {
-        possessore = null;
+        // contenuto non JSON: gestito dal fail-closed qui sotto
       }
-      const pidValido = possessore && Number.isInteger(possessore.pid) && possessore.pid > 0;
-      if (pidValido && possessore.pid !== process.pid) {
-        let vivo = true;
-        try {
-          process.kill(possessore.pid, 0);
-        } catch (e) {
-          vivo = e.code === 'EPERM';
-        }
-        if (vivo) {
-          return { ok: false, reason: `istanza già in uso (pid ${possessore.pid}) su ${config.persist.dir}` };
-        }
+      if (!possessore || !Number.isInteger(possessore.pid)) {
+        // FAIL-CLOSED (Fase 20.1): contenuto illeggibile: NON e' un lock
+        // obsoleto dimostrabile, non viene toccato (nessuna distruzione).
+        return {
+          ok: false,
+          reason: `istanza già in uso: lock illeggibile, rimozione manuale richiesta (${lockIstanzaPath})`
+        };
       }
-      // Lock stantio (possessore morto o lock illeggibile): si riconquista.
+      if (possessore.pid === process.pid) {
+        // Lock residuo dello STESSO processo: e' la stessa istanza.
+        return { ok: true, giaPosseduto: true };
+      }
+      const vivo = pidLockVivo(possessore.pid);
+      if (vivo === null) {
+        // pid non valido: non dimostrabile che il possessore sia morto.
+        return {
+          ok: false,
+          reason: `istanza già in uso: lock con pid non valido, rimozione manuale richiesta (${lockIstanzaPath})`
+        };
+      }
+      if (vivo) {
+        return { ok: false, reason: `istanza già in uso (pid ${possessore.pid}) su ${config.persist.dir}` };
+      }
+      // LOCK STANTIO (possessore morto): recupero ATOMICO con rename.
+      const claim = `${lockIstanzaPath}.claim-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
       try {
-        fs.unlinkSync(lockIstanzaPath);
-      } catch (_) {
-        return { ok: false, reason: `istanza già in uso: lock non eliminabile (${lockIstanzaPath})` };
+        fs.renameSync(lockIstanzaPath, claim);
+      } catch (errRename) {
+        if (errRename.code === 'ENOENT') continue; // un altro processo l'ha spostato: si riverifica
+        return { ok: false, reason: `istanza già in uso: lock non reclamabile (${errRename.message})` };
       }
+      const spostato = leggiLockIstanza(claim);
+      if (!spostato || !Number.isInteger(spostato.pid)) {
+        // Il file spostato non e' verificabile: nessuna distruzione. Si
+        // ripristina se il percorso e' libero, altrimenti il claim resta come
+        // prova intatta e si richiede la rimozione manuale.
+        try {
+          fs.linkSync(claim, lockIstanzaPath);
+          fs.unlinkSync(claim);
+        } catch (_) {
+          // ripristino impossibile: il claim resta come prova intatta
+        }
+        return { ok: false, reason: `istanza già in uso: lock illeggibile, rimozione manuale richiesta (${claim})` };
+      }
+      const vivoSpostato = pidLockVivo(spostato.pid);
+      if (vivoSpostato === null) {
+        // pid del file spostato non valido: obsolescenza NON dimostrabile:
+        // ripristino (o claim conservato) e rifiuto.
+        try {
+          fs.linkSync(claim, lockIstanzaPath);
+          fs.unlinkSync(claim);
+        } catch (_) {
+          // ripristino impossibile: il claim resta come prova intatta
+        }
+        return {
+          ok: false,
+          reason: `istanza già in uso: lock con pid non valido, rimozione manuale richiesta (${claim})`
+        };
+      }
+      if (vivoSpostato) {
+        // ABA: abbiamo spostato il lock FRESCO di un altro processo (ricreato
+        // tra la nostra lettura e il rename). RIPRISTINO atomico con link (mai
+        // sovrascrittura): un creatore che nel frattempo ha occupato il
+        // percorso SI RITIRA, perche' la regola di ritiro post-creazione vede
+        // il claim con pid vivo. Il ripristino viene ritentato a intervalli
+        // fissi entro un tetto; se il tetto scade, il claim resta sul disco
+        // come prova INTATTA (fail-closed: nessun altro processo potra' creare
+        // un lock finche' quel pid vivo esiste, quindi mai due istanze).
+        const scadenza = Date.now() + LOCK_ATTESA_RIPRISTINO_MS;
+        let ripristinato = false;
+        while (Date.now() < scadenza) {
+          try {
+            fs.linkSync(claim, lockIstanzaPath);
+            ripristinato = true;
+            break;
+          } catch (_) {
+            attesaLockSync(LOCK_TICK_RIPRISTINO_MS);
+          }
+        }
+        if (ripristinato) {
+          try {
+            fs.unlinkSync(claim);
+          } catch (_) {
+            // claim gia' rimosso da un altro processo: nessun impatto
+          }
+        }
+        return { ok: false, reason: `istanza già in uso (pid ${spostato.pid}) su ${config.persist.dir}` };
+      }
+      // Il file SPOSTATO e' davvero un lock stantio: sostituzione.
+      try {
+        scriviLockIstanza();
+      } catch (errCreate) {
+        if (errCreate.code === 'EEXIST') continue; // un altro processo ha creato il lock: si riverifica
+        try {
+          fs.unlinkSync(claim);
+        } catch (_) {
+          // claim gia' rimosso: nessun impatto
+        }
+        return { ok: false, reason: `istanza già in uso: lock non ricreabile (${errCreate.message})` };
+      }
+      try {
+        fs.unlinkSync(claim); // copia verificata come stantia: solo prova storica
+      } catch (_) {
+        // claim gia' rimosso: nessun impatto
+      }
+      return confermaDopoCreazione();
     }
+    // Creazione diretta riuscita: stessa regola di ritiro post-creazione.
+    return confermaDopoCreazione();
   }
   return { ok: false, reason: `istanza già in uso: impossibile reclamare il lock (${lockIstanzaPath})` };
 }
 
 function rilasciaLockIstanza() {
+  let contenuto = null;
   try {
-    const contenuto = JSON.parse(fs.readFileSync(lockIstanzaPath, 'utf8'));
-    if (contenuto && contenuto.pid !== process.pid) return false;
+    contenuto = JSON.parse(fs.readFileSync(lockIstanzaPath, 'utf8'));
   } catch (err) {
-    if (err.code === 'ENOENT') return false;
+    return false; // ENOENT o illeggibile: nessun rilascio (mai unlink alla cieca)
   }
+  if (!contenuto || contenuto.pid !== process.pid) return false;
   try {
     fs.unlinkSync(lockIstanzaPath);
     return true;
@@ -284,12 +530,25 @@ function ancoraFirmataCon(anchor, chiave) {
 }
 
 function verificaAncoraEsterna(anchor, fileChecksum, registry, findings) {
-  if (anchor.hmac === undefined || anchor.hmac === null) {
-    findings.push({
-      type: 'persist_incomplete',
-      detail:
-        'ancora esterna legacy senza firma HMAC (formato pre-Fase 20): accettata come migrazione segnalata, il prossimo salvataggio la firma'
-    });
+  // ANTI-DOWNGRADE (Fase 20.1): un'ancora senza HMAC (campo assente, null o
+  // stringa vuota) NON e' piu' accettata in silenzio quando una chiave e'
+  // configurata: e' la stessa regola fail-closed del payload. L'accettazione
+  // legacy avviene SOLO con PERSIST_HMAC_MIGRATE=legacy (migrazione esplicita,
+  // una tantum: il primo salvataggio firma l'ancora e il formato legacy smette
+  // di essere accettabile). Senza chiave configurata non c'e' nulla da
+  // bypassare: il formato legacy resta quello nativo.
+  const hmacAssente = anchor.hmac === undefined || anchor.hmac === null || anchor.hmac === '';
+  if (hmacAssente) {
+    if (hmacDisponibile() && config.persist.hmacMigrate !== 'legacy') {
+      return false;
+    }
+    if (hmacDisponibile()) {
+      findings.push({
+        type: 'persist_incomplete',
+        detail:
+          'ancora esterna legacy senza firma HMAC accettata SOLO per la migrazione esplicita (PERSIST_HMAC_MIGRATE=legacy): il prossimo salvataggio la firma e il formato legacy smette di essere accettato'
+      });
+    }
     return true;
   }
   if (typeof anchor.hmac !== 'string') return false;

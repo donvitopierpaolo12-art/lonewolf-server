@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.7.1 — Fase 20.1: sicurezza e concorrenza (anti-downgrade ancora, lock atomico rev. 2, rilascio lock a fine shutdown)
+
+### Anti-downgrade dell'ancora esterna (stateStore)
+- Con `PERSIST_HMAC_KEY` configurata un'ancora PRIVA di firma (campo mancante, `null` o stringa vuota) viene RIFIUTATA (`tamper`, fail-closed): niente piu' accettazione silenziosa del formato legacy.
+- Accettazione legacy SOLO con migrazione esplicita `PERSIST_HMAC_MIGRATE=legacy` (variabile esistente, nessuna nuova env): finding segnalato, il primo salvataggio firma l'ancora e il formato legacy smette di essere accettato senza il flag.
+- HMAC alterato -> fallimento; nessun bypass con `null`/stringa vuota/proprieta mancante; rotazione con `PERSIST_HMAC_KEY_PREVIOUS` invariata.
+
+### Lock single-instance atomico rev. 2 (stateStore)
+- Corretta una corsa reale del reclaim (dimostrata dalla nuova suite): un reclaim poteva dislocare il lock FRESCO di un altro processo (ABA) lasciando il percorso libero a un terzo processo -> due credenti contemporanei.
+- Nuova REGOLA DI RITIRO POST-CREAZIONE: chi crea il proprio lock scansiona gli altri `server.lock*` e si ritira se esiste un pid vivo (incluso un lock dislocato in un claim); il lock dislocato viene RIPRISTINATO con `link()` atomico (mai clobber) entro un tetto temporale, altrimenti il claim resta come prova intatta (fail-closed).
+- Un lock malformato o con pid non valido NON e' considerato obsoleto (fail-closed, file conservato, rimozione manuale richiesta).
+- I claim orfani di possessore morti vengono rimossi (best effort); loop con tetto fisso (max 6 tentativi), gestione EEXIST/ENOENT/EPERM.
+
+### Rilascio del lock a fine shutdown (server)
+- Il lock NON viene piu' rilasciato all'inizio di `shutdown()`: resta detenuto fino alla chiusura COMPLETA di HTTP, servizi e persistenza (callback di `server.close()` e timer di timeout); doppie chiamate di shutdown idempotenti; EADDRINUSE rilascia prima dell'exit.
+- `DATA_DIR` inutilizzabile: modalita degradata SEGNALATA con evento `lock_istanza_saltato` + avviso nei log (single-instance NON dichiarata in quel caso).
+
+### Test
+- Nuova suite `tests/hardening6.test.js` (43 check): anti-downgrade ancora (11), lock atomico con processi reali e ripetuti (contese 6x6 con barriera, avvii simultanei reali), shutdown/degrado (lock trattenuto durante la chiusura, doppio SIGTERM, DATA_DIR inutilizzabile).
+- `tests/hardening5.test.js` aggiornato: lock illeggibile atteso fail-closed (45 check).
+
 ## 2.7.0 — Fase 20: hardening definitivo (ancora firmata HMAC, creazione chiavi runtime, istanza singola)
 
 ### Ancora esterna autenticata HMAC-SHA256 (stateStore)

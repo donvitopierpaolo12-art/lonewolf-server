@@ -361,7 +361,8 @@ console.log('--- E: CREAZIONE RUNTIME DELLE API KEY (Fase 20) ---');
 console.log('--- F: LOCK DI ISTANZA SINGOLA (Fase 20) ---');
 
 // F1: acquisizione/rilascio in-process, lock stantio (pid morto) reclamato,
-// lock illeggibile reclamato.
+// lock illeggibile RIFIUTATO (fail-closed, Fase 20.1: un contenuto illeggibile
+// non e' una prova di obsolescenza, il file non viene toccato).
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h5-lock-'));
   const out = childJson(
@@ -380,9 +381,13 @@ console.log('--- F: LOCK DI ISTANZA SINGOLA (Fase 20) ---');
     fs.writeFileSync(lockPath, JSON.stringify({ pid: pidMorto, at: '2020-01-01' }));
     const stantio = persist.acquisisciLockIstanza();
     persist.rilasciaLockIstanza();
-    // lock illeggibile: contenuto non JSON
+    // lock illeggibile: contenuto non JSON -> fail-closed, file NON toccato
     fs.writeFileSync(lockPath, 'non-json');
     const illeggibile = persist.acquisisciLockIstanza();
+    const conservato = fs.readFileSync(lockPath, 'utf8') === 'non-json';
+    // rimozione manuale documentata, poi il lock torna acquisibile
+    fs.unlinkSync(lockPath);
+    const dopoRimozione = persist.acquisisciLockIstanza();
     persist.rilasciaLockIstanza();
     console.log(JSON.stringify({
       primoOk: primo.ok,
@@ -390,6 +395,9 @@ console.log('--- F: LOCK DI ISTANZA SINGOLA (Fase 20) ---');
       secondoOk: secondo.ok,
       stantioOk: stantio.ok,
       illeggibileOk: illeggibile.ok,
+      illeggibileMotivo: illeggibile.reason || '',
+      conservato,
+      dopoRimozioneOk: dopoRimozione.ok,
       nessunResiduo: !fs.existsSync(lockPath)
     }));
   `,
@@ -398,7 +406,12 @@ console.log('--- F: LOCK DI ISTANZA SINGOLA (Fase 20) ---');
   check('primo lock acquisito e rilasciato', out.primoOk === true && out.rilascioOk === true);
   check('rilascio: nessun residuo di lock sul disco', out.nessunResiduo === true);
   check('lock stantio (pid morto) reclamato senza blocco', out.stantioOk === true);
-  check('lock illeggibile reclamato senza blocco', out.illeggibileOk === true);
+  check(
+    'lock illeggibile: rifiutato fail-closed (Fase 20.1), non considerato obsoleto',
+    out.illeggibileOk === false && /lock illeggibile/.test(out.illeggibileMotivo)
+  );
+  check('lock illeggibile: file conservato, mai cancellato alla cieca', out.conservato === true);
+  check('dopo rimozione manuale il lock torna acquisibile', out.dopoRimozioneOk === true);
 }
 
 // F2: possessore VIVO: la seconda acquisizione fallisce con messaggio chiaro.
