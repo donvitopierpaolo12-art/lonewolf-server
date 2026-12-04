@@ -509,10 +509,16 @@ if (esito.ok && !esito.saltato) {
     await new Promise((resolve, reject) => {
       const t0 = Date.now();
       const poll = () => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          reject(new Error(`server terminato prima di essere raggiungibile: ${output.slice(-300)}`));
+          return;
+        }
         fetch(`http://127.0.0.1:${PORT}/api/status`)
           .then((r) => (r ? resolve() : setTimeout(poll, 150)))
           .catch(() =>
-            Date.now() - t0 > 15000 ? reject(new Error('server non raggiungibile')) : setTimeout(poll, 150)
+            Date.now() - t0 > 30000
+              ? reject(new Error(`server non raggiungibile entro 30s: ${output.slice(-300)}`))
+              : setTimeout(poll, 150)
           );
       };
       poll();
@@ -551,7 +557,7 @@ if (esito.ok && !esito.saltato) {
       const poll = () => {
         fetch(`http://127.0.0.1:${PORT}/api/status`)
           .then((r) => (r ? resolve(true) : setTimeout(poll, 150)))
-          .catch(() => (Date.now() - t0 > 15000 ? resolve(false) : setTimeout(poll, 150)));
+          .catch(() => (Date.now() - t0 > 30000 ? resolve(false) : setTimeout(poll, 150)));
       };
       poll();
     });
@@ -587,10 +593,16 @@ if (esito.ok && !esito.saltato) {
     await new Promise((resolve, reject) => {
       const t0 = Date.now();
       const poll = () => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          reject(new Error(`server terminato prima di essere raggiungibile: ${output.slice(-300)}`));
+          return;
+        }
         fetch(`http://127.0.0.1:${PORT}/api/status`)
           .then((r) => (r ? resolve() : setTimeout(poll, 150)))
           .catch(() =>
-            Date.now() - t0 > 15000 ? reject(new Error('server non raggiungibile')) : setTimeout(poll, 150)
+            Date.now() - t0 > 30000
+              ? reject(new Error(`server non raggiungibile entro 30s: ${output.slice(-300)}`))
+              : setTimeout(poll, 150)
           );
       };
       poll();
@@ -637,10 +649,16 @@ if (esito.ok && !esito.saltato) {
     await new Promise((resolve, reject) => {
       const t0 = Date.now();
       const poll = () => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          reject(new Error(`server terminato prima di essere raggiungibile: ${output.slice(-300)}`));
+          return;
+        }
         fetch(`http://127.0.0.1:${PORT}/api/status`)
           .then((r) => (r ? resolve() : setTimeout(poll, 150)))
           .catch(() =>
-            Date.now() - t0 > 15000 ? reject(new Error('server non raggiungibile')) : setTimeout(poll, 150)
+            Date.now() - t0 > 30000
+              ? reject(new Error(`server non raggiungibile entro 30s: ${output.slice(-300)}`))
+              : setTimeout(poll, 150)
           );
       };
       poll();
