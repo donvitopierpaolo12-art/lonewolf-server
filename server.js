@@ -119,6 +119,15 @@ if (ripristino && ripristino.applied) {
       detail: `overlay sicurezza ripristino: ${overlayAgente} agenti locali con revoca PRESERVATA dallo stato precedente`
     });
   }
+  if (ripristino.overlay.oldAgenteKillSwitch === true && !localAgentRegistry.isKillSwitchAttivo()) {
+    // Il kill switch agenti era ATTIVO nello stato sostituito dal backup: un
+    // backup piu' vecchio non puo' spegnerlo (mai meno restrittivi).
+    localAgentRegistry.ripristinaKillSwitch(true);
+    persisted.findings.push({
+      type: 'persist_incomplete',
+      detail: 'overlay sicurezza ripristino: kill switch AGENTI attivo PRESERVATO dallo stato precedente'
+    });
+  }
   const annullati = localAgentQueue.annullaPerRipristino(`backup ${ripristino.id}`);
   if (annullati > 0) {
     persisted.findings.push({

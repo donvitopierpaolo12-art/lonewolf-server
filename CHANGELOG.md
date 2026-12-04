@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.8.1 — Fase 3.7: hardening post-revisione (persistenza coda, anti-replay, conferme ToolPlus)
+
+### Persistenza della coda agenti (3.7.1)
+- La coda comandi è ora realmente persistita (collector `localAgentQueue` + validator nel stateStore): dopo un crash/riavvio (anche SIGKILL) stati, argomenti, timestamp e scadenze ORIGINALI sono conservati; il riavvio NON rinnova il TTL di 5 minuti, i terminali restano immutabili, un comando non terminale già scaduto diventa `expired`, gli item corrotti sono scartati fail-closed. Il registro agenti (pairing) è ora realmente ripristinato al boot (prima un riavvio perdeva le approvazioni). Overlay di ripristino backup: i comandi non terminali provenienti da un backup sono ANNULLATI.
+
+### Anti-replay resistente ai riavvii (3.7.2)
+- La cache dei nonce è persistita (`agentNonces`) con salvataggio SINCRONO dopo la verifica completa: un replay di una richiesta già accettata è bloccato anche dopo crash/riavvio. Timestamp rigoroso (stringa decimale pura, niente `parseInt` permissivo), nonce 8-64 caratteri, firma Ed25519 sempre 64 byte, cache con cap 10000 ed eviction FIFO. Limite dichiarato: nessuna protezione da crash del sistema operativo o power loss prima del fsync.
+
+### Conferme ToolPlus per i comandi critici (3.7.3)
+- `POST /api/agent-link/commands`: le operazioni critiche non accettano più `confirm: true` dal client; usano la macchina a stati ToolPlus con conferma vincolata a identità + agente + operazione + argomenti esatti, consumo atomico monouso, riverifica di kill switch/revoca/allowlist al consumo (fallimento = 403 con approvazione NON consumata), saturazione -> 503. Campo `confirm` rimosso dagli argomenti di `backup.restore`.
+
+### Audit di sicurezza integrativo (3.7.4)
+- Overlay di ripristino esteso: un backup più vecchio non può riattivare agenti revocati, non può spegnere il kill switch AGENTI attivo e non può rimettere in moto comandi non terminali. Verificate senza modifiche: sessioni (mai persistite), CSRF, redazione log, shutdown stdin, revoche di chiavi.
+
+### Test
+- Nuova suite `tests/localAgentsPersistenza.test.js` (crash-restart SIGKILL per ogni transizione della coda, replay dopo riavvio, ripristino backup con overlay): 35 verifiche, in CI Ubuntu e Windows. Parte D di `tests/localAgents.test.js` estesa alle conferme ToolPlus. `package.json` 2.8.1; nessuna nuova dipendenza runtime.
+
+
 ## 2.8.0 — Fase 3: backend per LONEWOLF ECOSYSTEM
 
 ### Sessioni web (3.1)

@@ -433,10 +433,13 @@ function leggiVecchioStato() {
           ? payload.localAgents.agenti
               .filter((a) => a && a.revoked === true && typeof a.id === 'string' && a.id.length <= 50)
               .map((a) => a.id)
-          : []
+          : [],
+      // Kill switch AGENTI attivo nello stato precedente: un backup piu'
+      // vecchio non puo' spegnerlo (Fase 3.7.4).
+      agenteKillSwitch: Boolean(payload && payload.localAgents && payload.localAgents.killSwitchAttivo === true)
     };
   } catch (err) {
-    return { revoked: [], killSwitch: null, agentiRevocati: [] };
+    return { revoked: [], killSwitch: null, agentiRevocati: [], agenteKillSwitch: false };
   }
 }
 
@@ -512,6 +515,7 @@ function applicaRipristinoSePianificato() {
       oldRevoked: vecchio.revoked,
       oldKillSwitch: vecchio.killSwitch,
       oldAgentiRevocati: vecchio.agentiRevocati,
+      oldAgenteKillSwitch: vecchio.agenteKillSwitch === true,
       newRevoked:
         nuovoPayload && nuovoPayload.auth && Array.isArray(nuovoPayload.auth.revoked) ? nuovoPayload.auth.revoked : []
     }

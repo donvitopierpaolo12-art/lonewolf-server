@@ -469,6 +469,14 @@ async function parteC() {
   });
   check('C2 agente revocato DOPO il backup', revoca.status === 200);
 
+  // Kill switch AGENTI attivato DOPO il backup: il backup piu' vecchio lo
+  // mostra spento; il restore non puo' spegnerlo (overlay 3.7.4).
+  const ks = await request(PORTA, 'POST', '/api/agent-link/kill-switch', {
+    headers: ADMIN,
+    body: { attivo: true }
+  });
+  check('C2b kill switch agenti attivato DOPO il backup', ks.status === 200);
+
   // Avvio del flusso di ripristino (conferma umana ToolPlus).
   const richiesta = await request(PORTA, 'POST', `/api/backups/${backupId}/restore`, { headers: ADMIN, body: {} });
   check('C3 restore senza conferma -> 409', richiesta.status === 409);
@@ -502,6 +510,12 @@ async function parteC() {
 
   const pollRevocato = await pollFirmato(PORTA, agenteX.agentId, agenteX.privKey, nonceNuovo());
   check('C9 poll dell agente revocato -> 403', pollRevocato.status === 403);
+
+  const statoAgenti = JSON.parse((await request(PORTA, 'GET', '/api/agent-link/agents', { headers: ADMIN })).body);
+  check(
+    'C10 kill switch agenti resta ATTIVO dopo il ripristino (il backup non lo spegne)',
+    statoAgenti.killSwitchAttivo === true
+  );
 
   await fermaServer(serverB);
 }

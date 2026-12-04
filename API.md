@@ -266,9 +266,12 @@ stato/ancora di generazioni diverse e rifiutato).
 
 Il restore non puo riattivare credenziali revocate: al riavvio le revoche
 sono l'UNIONE tra stato corrente e stato ripristinato, un kill switch attivo
-resta attivo e i backup manomessi al boot sono quarantenati senza essere
-applicati. Gli stati correnti non vengono sovrascritti in place: lo staging
-viene attivato solo dopo la verifica completa.
+resta attivo (sia quello dei tool sia quello degli agenti), gli agenti
+revocati restano revocati, i comandi agente non terminali provenienti dal
+backup sono ANNULLATI (un backup non rimette in moto operazioni di una
+generazione precedente) e i backup manomessi al boot sono quarantenati senza
+essere applicati. Gli stati correnti non vengono sovrascritti in place: lo
+staging viene attivato solo dopo la verifica completa.
 
 ## Log di processo (Fase 3.4)
 
@@ -306,16 +309,24 @@ gia eseguito; l'admin puo riemettere il comando con nuovo id.
 | GET | `/api/agent-link/agents` | admin | Agenti collegati, kill switch, coda |
 | POST | `/api/agent-link/agents/:id/revoke` | admin | Revoca (persistente) |
 | POST | `/api/agent-link/kill-switch` | admin | `{attivo: true|false}` blocca TUTTI gli agenti locali |
-| POST | `/api/agent-link/commands` | admin | `{agentId, operazione, args, confirm?}`; operazioni critiche senza `confirm: true` -> 409 `requiresConfirmation` |
+| POST | `/api/agent-link/commands` | admin | `{agentId, operazione, args, confirmationId?}`; operazioni critiche (server.stop, server.restart, backup.restore) senza `confirmationId` -> 409 `requiresConfirmation` con richiesta ToolPlus vincolata a identità+agente+operazione+argomenti; con `confirmationId` -> consumo atomico (riuso/alterazioni -> 403); saturazione -> 503. Il booleano `confirm: true` NON è più accettato |
 | GET | `/api/agent-link/commands` | admin | Elenco coda con filtri |
 | POST | `/api/agent-link/commands/:id/cancel` | admin | Annullamento (non terminale, non running) |
 | GET | `/api/agent-link/commands/poll` | firma Ed25519 | Consegna comandi pending |
 | POST | `/api/agent-link/commands/:id/state` | firma Ed25519 | `{stato: "running"}` |
 | POST | `/api/agent-link/commands/:id/result` | firma Ed25519 | `{ok, detail}` -> esito terminale |
 
-Richieste firmate: header `x-agent-id`, `x-agent-ts` (ms, finestra 60 s),
-`x-agent-nonce` (anti-replay), `x-agent-sign` (Ed25519 su
-`id\nts\nnonce\nsha256(corpo)`); verifica fail-closed, rifiuti in audit.
+Richieste firmate: header `x-agent-id`, `x-agent-ts` (ms, stringa decimale
+pura, finestra 60 s), `x-agent-nonce` (8-64 caratteri alfanumerici,
+anti-replay), `x-agent-sign` (Ed25519 su `id\nts\nnonce\nsha256(corpo)`,
+sempre 64 byte); verifica fail-closed, rifiuti in audit. I nonce visti sono
+PERSISTITI con salvataggio sincrono dopo la verifica completa: un replay di
+una richiesta già accettata è bloccato ANCHE dopo un crash/riavvio del
+server (limite dichiarato: nessuna protezione da crash del sistema operativo
+o perdita di alimentazione prima del fsync). La coda comandi è pure
+persistita: dopo un riavvio gli stati e le scadenze ORIGINALI sono
+conservati (il TTL non è rinnovato), i terminali restano immutabili e un
+comando non terminale scaduto durante il fermo diventa `expired`.
 
 ## Shutdown via stdin (Fase 3.6)
 

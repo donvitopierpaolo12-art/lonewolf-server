@@ -239,6 +239,17 @@ function isKillSwitchAttivo() {
   return killSwitchAttivo;
 }
 
+// SOLO BOOT/OVERLAY (Fase 3.7.4): riasserisce il kill switch agenti dopo un
+// ripristino di backup che lo mostrava spento. Strengthening unidirezionale
+// (true): mai usato per disattivare; l'admin passa dal canale normale.
+function ripristinaKillSwitch(attivo) {
+  if (attivo !== true) return { ok: false, reason: 'uso riservato alla preservazione del kill switch attivo' };
+  killSwitchAttivo = true;
+  registra('killswitch', 'PRESERVATO dopo ripristino backup: agenti locali bloccati');
+  persist.saveSoon();
+  return { ok: true, attivo: true };
+}
+
 // --- PERSISTENZA -------------------------------------------------------------
 
 // Persistenza: la chiave PUBBLICA dell'agente e' materiale pubblico e va
@@ -313,6 +324,7 @@ module.exports = {
   notaContatto,
   setKillSwitch,
   isKillSwitchAttivo,
+  ripristinaKillSwitch,
   riapplicaRevocate,
   collect,
   restore,
