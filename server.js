@@ -218,6 +218,46 @@ server.on('error', (err) => {
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// SHUTDOWN CONTROLLATO VIA STDIN (Fase 3.6, opt-in con AGENT_STDIN=1).
+// Motivazione Windows: SIGINT non e' consegnabile in modo affidabile a un
+// processo figlio con pipe su Windows; il canale stdin e' invece nativo e
+// robusto su entrambe le piattaforme. L'agente locale (Fase 5) che possiede
+// il processo scrive una riga sullo stdin.
+//
+// Sicurezza:
+// - il canale NON e' raggiungibile via HTTP: nessuna richiesta di rete puo'
+//   provocare lo shutdown (stdin richiede accesso locale al processo);
+// - attivo SOLO con AGENT_STDIN=1 esplicito a runtime (default: disattivo);
+// - una sola riga valida: 'LONEWOLF_SHUTDOWN'; qualunque altra riga e'
+//   ignorata (nessuna esecuzione arbitraria di comandi da stdin);
+// - l'idempotenza e' garantita dal flag shuttingDown: una seconda riga
+//   durante l'arresto percorre il ramo di uscita forzata gia' previsto per
+//   il secondo segnale, senza doppio rilascio del lock;
+// - la chiusura della pipe (padre/agent morto) NON arresta il server:
+//   un arresto implicito sarebbe un vettore di denial of service locale;
+//   l'agente usa esplicitamente LONEWOLF_SHUTDOWN quando appropriato.
+if (process.env.AGENT_STDIN === '1') {
+  const readline = require('readline');
+  const rlStdin = readline.createInterface({ input: process.stdin, terminal: false });
+  let stdinChiuso = false;
+  rlStdin.on('line', (riga) => {
+    if (stdinChiuso || shuttingDown) return;
+    const comando = String(riga).trim();
+    if (comando === 'LONEWOLF_SHUTDOWN') {
+      security.noteSystemEvent('shutdown_stdin', 'arresto controllato richiesto via stdin');
+      shutdown('stdin', { reason: 'richiesta di arresto via stdin (agente locale)' });
+    } else if (comando.length > 0) {
+      console.warn('[STDIN] riga non riconosciuta ignorata (comandi accettati: LONEWOLF_SHUTDOWN)');
+    }
+  });
+  rlStdin.on('close', () => {
+    stdinChiuso = true;
+    console.warn(
+      "[STDIN] pipe di stdin chiusa: il server resta attivo (l'arresto richiede LONEWOLF_SHUTDOWN esplicito)"
+    );
+  });
+}
 process.on('uncaughtException', (err) => {
   console.error(`[FATALE] uncaughtException: ${err && err.message ? err.message : err}`);
   shutdown('uncaughtException', { exitCode: 1, reason: 'eccezione non gestita' });

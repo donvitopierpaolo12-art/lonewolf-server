@@ -94,6 +94,7 @@ jobs:
           node tests/backup.test.js
           node tests/logs.test.js
           node tests/localAgents.test.js
+          node tests/stdinShutdown.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
       # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).
@@ -123,6 +124,7 @@ jobs:
           node tests/backup.test.js
           node tests/logs.test.js
           node tests/localAgents.test.js
+          node tests/stdinShutdown.test.js
 
       - name: Test integrazione (server dedicato)
         env:
