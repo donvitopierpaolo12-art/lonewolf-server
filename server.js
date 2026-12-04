@@ -12,6 +12,12 @@ const tools = require('./src/tools');
 const orchestrator = require('./src/agents/orchestrator');
 const monitoring = require('./src/monitoring/alerts');
 
+// LOG DI PROCESSO (Fase 3.4): il ring buffer stdout/stderr viene installato
+// PRIMA di qualunque output, cosi' anche l'avvio e gli eventuali errori di
+// lock restano consultabili via GET /api/logs (con redazione dei segreti).
+const processLog = require('./src/logs/processLog');
+processLog.install();
+
 // SINGLE-INSTANCE (Fase 20): un solo processo per DATA_DIR. Il lock contiene il
 // pid del possessore: dopo un crash senza cleanup il lock stantio viene
 // reclamato, quindi i riavvii non restano mai bloccati.
@@ -63,7 +69,10 @@ if (ripristino && ripristino.applied && persisted.data) {
       // Unione delle revoche di permessi/agenti del kill switch (mai meno
       // restrittivi dello stato precedente).
       persisted.data.killSwitch.revokedPermissions = [
-        ...new Set([...(overlay.oldKillSwitch.revokedPermissions || []), ...(persisted.data.killSwitch.revokedPermissions || [])])
+        ...new Set([
+          ...(overlay.oldKillSwitch.revokedPermissions || []),
+          ...(persisted.data.killSwitch.revokedPermissions || [])
+        ])
       ];
       persisted.data.killSwitch.revokedAgents = [
         ...new Set([...(overlay.oldKillSwitch.revokedAgents || []), ...(persisted.data.killSwitch.revokedAgents || [])])

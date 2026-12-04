@@ -418,6 +418,21 @@ const config = {
     // Cookie Secure solo in modalità remota HTTPS (vedi parseSessionSecure).
     secure: parseSessionSecure(process.env.SESSION_SECURE)
   },
+  // LOG DI PROCESSO (Fase 3.4): ring buffer in memoria di stdout/stderr con
+  // redazione preventiva di segreti. Separati dagli eventi SSE (eventBus):
+  // sono la registrazione diagnostica del processo, non il flusso eventi.
+  logs: {
+    // Capacita' massima del ring buffer (righe conservate).
+    bufferMax: strictInt('LOG_BUFFER_MAX', process.env.LOG_BUFFER_MAX, { def: 1000, min: 100, max: 100000 }),
+    // Lunghezza massima di una riga conservata (oltre: troncatura).
+    maxLineLength: strictInt('LOG_MAX_LINE_LENGTH', process.env.LOG_MAX_LINE_LENGTH, {
+      def: 2000,
+      min: 100,
+      max: 100000
+    }),
+    // Limite massimo della paginazione GET /api/logs.
+    maxLimit: strictInt('LOG_MAX_LIMIT', process.env.LOG_MAX_LIMIT, { def: 500, min: 1, max: 5000 })
+  },
   ai: {
     // AI_PROVIDERS: JSON array [{name,type,baseUrl,model,apiKeyEnv,timeoutMs,maxRetries,costPer1kInput,costPer1kOutput}]
     // Validata RIGOROSAMENTE (Fase 17.1): configurazione non valida -> fail-fast all'avvio.
