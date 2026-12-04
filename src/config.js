@@ -532,7 +532,10 @@ const config = {
     // Migrazione esplicita dei dati legacy (solo checksum, senza HMAC): senza
     // questo flag un file senza HMAC non viene accettato quando una chiave e'
     // configurata (nessun downgrade automatico, nessuna accettazione silenziosa).
-    hmacMigrate: parseHmacMigrate(process.env.PERSIST_HMAC_MIGRATE)
+    hmacMigrate: parseHmacMigrate(process.env.PERSIST_HMAC_MIGRATE),
+    // BACKUP (Fase 3.3): numero massimo di file di backup conservati in
+    // <DATA_DIR>/backups (oltre il cap viene rimosso il piu' vecchio).
+    backupMax: strictInt('BACKUP_MAX', process.env.BACKUP_MAX, { def: 50, min: 1, max: 1000 })
   }
 };
 

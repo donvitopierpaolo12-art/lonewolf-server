@@ -11,6 +11,7 @@ const toolsRouter = require('./routes/tools');
 const orchestratorRouter = require('./routes/orchestrator');
 const monitoringRouter = require('./routes/monitoring');
 const authRouter = require('./routes/auth');
+const backupRouter = require('./routes/backup');
 const csrf = require('./auth/csrf');
 const config = require('./config');
 
@@ -61,6 +62,7 @@ app.use('/api/tools', toolsRouter);
 app.use('/api/orchestrator', orchestratorRouter);
 app.use('/api/monitoring', monitoringRouter);
 app.use('/api/auth', authRouter);
+app.use('/api/backups', backupRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

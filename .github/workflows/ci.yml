@@ -91,6 +91,7 @@ jobs:
           node tests/intelligence_chain.test.js
           node tests/sessions.test.js
           node tests/csrf.test.js
+          node tests/backup.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
       # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).
@@ -117,6 +118,7 @@ jobs:
           node tests/intelligence_chain.test.js
           node tests/sessions.test.js
           node tests/csrf.test.js
+          node tests/backup.test.js
 
       - name: Test integrazione (server dedicato)
         env:

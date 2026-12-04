@@ -5,6 +5,7 @@ const security = require('./src/security/security');
 const auth = require('./src/auth/auth');
 const agents = require('./src/agents');
 const persist = require('./src/persist/stateStore');
+const backup = require('./src/persist/backup');
 const sseClients = require('./src/sse/clients');
 const ai = require('./src/ai');
 const tools = require('./src/tools');
@@ -26,7 +27,54 @@ if (lockIstanza.saltato) {
   security.noteSystemEvent('lock_istanza_saltato', lockIstanza.saltato);
 }
 
+// RIPRISTINO PIANIFICATO (Fase 3.3): se esiste un marker di ripristino
+// (staging di un backup autorizzato) viene verificato e applicato PRIMA del
+// load normale, con overlay di sicurezza: le revoche di chiavi sono UNIONE
+// tra stato corrente e stato ripristinato (un restore non puo' riattivare
+// credenziali revocate) e un kill switch attivo non viene disattivato
+// (neanche le sue revoche di permessi/agenti sono cancellate: unione).
+const ripristino = backup.applicaRipristinoSePianificato();
+
 const persisted = persist.load();
+if (ripristino && ripristino.finding) {
+  persisted.findings.push(ripristino.finding);
+}
+if (ripristino && ripristino.applied && persisted.data) {
+  const overlay = ripristino.overlay;
+  if (persisted.data.auth && Array.isArray(persisted.data.auth.revoked)) {
+    const revocheUnion = [...new Set([...(overlay.oldRevoked || []), ...persisted.data.auth.revoked])];
+    const aggiunte = revocheUnion.length - persisted.data.auth.revoked.length;
+    persisted.data.auth.revoked = revocheUnion;
+    if (aggiunte > 0) {
+      persisted.findings.push({
+        type: 'persist_incomplete',
+        detail: `overlay sicurezza ripristino: ${aggiunte} revoche di chiavi preservate dallo stato precedente (un restore non riattiva credenziali revocate)`
+      });
+    }
+  }
+  if (overlay.oldKillSwitch) {
+    if (!persisted.data.killSwitch || persisted.data.killSwitch.active !== true) {
+      persisted.data.killSwitch = overlay.oldKillSwitch;
+      persisted.findings.push({
+        type: 'persist_incomplete',
+        detail: 'overlay sicurezza ripristino: kill switch attivo PRESERVATO dallo stato precedente'
+      });
+    } else {
+      // Unione delle revoche di permessi/agenti del kill switch (mai meno
+      // restrittivi dello stato precedente).
+      persisted.data.killSwitch.revokedPermissions = [
+        ...new Set([...(overlay.oldKillSwitch.revokedPermissions || []), ...(persisted.data.killSwitch.revokedPermissions || [])])
+      ];
+      persisted.data.killSwitch.revokedAgents = [
+        ...new Set([...(overlay.oldKillSwitch.revokedAgents || []), ...(persisted.data.killSwitch.revokedAgents || [])])
+      ];
+    }
+  }
+  persisted.findings.push({
+    type: 'persist_incomplete',
+    detail: `ripristino del backup ${ripristino.id} applicato al riavvio (verifica integrita' superata)`
+  });
+}
 if (persisted.data) {
   security.restore(persisted.data.security);
   metrics.restore(persisted.data.metrics);
