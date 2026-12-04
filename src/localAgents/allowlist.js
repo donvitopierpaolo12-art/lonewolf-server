@@ -8,8 +8,10 @@
 // - Nessuna esecuzione arbitraria di comandi shell: ogni operazione ha uno
 //   schema degli argomenti con tipi e limiti verificati dal server PRIMA di
 //   entrare in coda, e riverificato dall'agente al momento dell'esecuzione.
-// - Le operazioni critiche (ripristino, arresto) richiedono conferma esplicita
-//   all'emissione (campo confirm: true dell'admin) e sono tracciate in audit.
+// - Le operazioni critiche (ripristino, arresto) richiedono conferma umana
+//   tramite la macchina a stati ToolPlus (Fase 3.7.3): nessun booleano
+//   "confirm" accettato dal client; la conferma e' vincolata a identita',
+//   agente, operazione e argomenti esatti e consumata atomicamente.
 //
 // Lo schema usa una rappresentazione minima:
 //   { tipo: 'string'|'number'|'boolean', richiesto: bool, max?: number,
@@ -55,11 +57,10 @@ const OPERAZIONI = {
     }
   },
   'backup.restore': {
-    descrizione: 'ripristino di un backup autorizzato (richiede conferma)',
+    descrizione: 'ripristino di un backup autorizzato (richiede conferma ToolPlus)',
     critica: true,
     schema: {
-      backupId: { tipo: 'string', richiesto: true, max: 80 },
-      confirm: { tipo: 'boolean', richiesto: true }
+      backupId: { tipo: 'string', richiesto: true, max: 80 }
     }
   },
   'diagnostics.snapshot': {

@@ -94,6 +94,7 @@ jobs:
           node tests/backup.test.js
           node tests/logs.test.js
           node tests/localAgents.test.js
+          node tests/localAgentsPersistenza.test.js
           node tests/stdinShutdown.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
@@ -124,6 +125,7 @@ jobs:
           node tests/backup.test.js
           node tests/logs.test.js
           node tests/localAgents.test.js
+          node tests/localAgentsPersistenza.test.js
           node tests/stdinShutdown.test.js
 
       - name: Test integrazione (server dedicato)

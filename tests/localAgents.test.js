@@ -76,9 +76,10 @@ check(
 );
 check('A4 tipo errato rifiutato', allowlist.validaArgomenti('logs.read', { limit: 'tante' }).ok === false);
 check('A5 argomento richiesto mancante rifiutato', allowlist.validaArgomenti('backup.restore', {}).ok === false);
+check('A6 argomenti validi accettati', allowlist.validaArgomenti('backup.restore', { backupId: 'bk-123' }).ok === true);
 check(
-  'A6 argomenti validi accettati',
-  allowlist.validaArgomenti('backup.restore', { backupId: 'bk-123', confirm: true }).ok === true
+  'A6b vecchio argomento confirm ora rifiutato come campo extra (la conferma e\u2019 ToolPlus)',
+  allowlist.validaArgomenti('backup.restore', { backupId: 'bk-123', confirm: true }).ok === false
 );
 check('A7 argomenti vuoti accettati per schema vuoto', allowlist.validaArgomenti('server.status', {}).ok === true);
 check(
@@ -89,6 +90,55 @@ check('A9 server.stop e critica', allowlist.isCritica('server.stop') === true);
 check('A10 server.restart e critica', allowlist.isCritica('server.restart') === true);
 check('A11 backup.restore e critica', allowlist.isCritica('backup.restore') === true);
 check('A12 server.status non e critica', allowlist.isCritica('server.status') === false);
+
+// ================= PARTE A2: CONFERME TOOLPLUS (modulo, Fase 3.7.3) ========
+
+// Scadenza e saturazione sono verificate a livello modulo: la route delega
+// a claim()/request() che applicano queste regole (un fallimento del claim
+// per scadenza e identico via HTTP e in-process).
+const config = require('../src/config');
+const confirmations = require('../src/tools/confirmations');
+
+const ttlOriginale = config.tools.confirmationTtlMs;
+config.tools.confirmationTtlMs = 60; // 60 ms: scadenza immediata
+const richScaduta = confirmations.request(
+  'agent-link.command',
+  { agentId: 'agt-x', operazione: 'server.stop', args: { graceful: true } },
+  { id: 'admin', role: 'admin' }
+);
+const approvScaduta = confirmations.approve(richScaduta.confirmationId, { id: 'admin', role: 'admin' });
+const attesaFine = Date.now() + 150; // attesa sincrona: il test di modulo non e' async
+while (Date.now() < attesaFine) {
+  /* spin */
+}
+const claimScaduta = confirmations.claim(richScaduta.confirmationId, {
+  tool: 'agent-link.command',
+  args: { agentId: 'agt-x', operazione: 'server.stop', args: { graceful: true } },
+  identity: { id: 'admin', role: 'admin' },
+  verify: () => ({ ok: true })
+});
+check(
+  'A13 conferma scaduta -> claim rifiutato',
+  approvScaduta.ok === true && claimScaduta.ok === false && /scaduta/.test(claimScaduta.reason)
+);
+config.tools.confirmationTtlMs = ttlOriginale;
+
+// Saturazione: le PENDING vengono evictate (finestra scorrevole), quindi il
+// cap si raggiunge solo con 500 conferme APPROVATE (autorizzazioni reali).
+let saturata = null;
+for (let i = 0; i < 500 && !saturata; i += 1) {
+  const r = confirmations.request('agent-link.command', { n: i }, { id: 'admin', role: 'admin' });
+  if (r.error) {
+    saturata = r.error;
+    break;
+  }
+  confirmations.approve(r.confirmationId, { id: 'admin', role: 'admin' });
+}
+if (!saturata) {
+  const extra = confirmations.request('agent-link.command', { n: 'extra' }, { id: 'admin', role: 'admin' });
+  if (extra.error) saturata = extra.error;
+}
+check('A14 saturazione conferme -> rifiuto fail-closed (503 via HTTP)', Boolean(saturata));
 
 // ================= PARTE B: REGISTRY =================
 
@@ -257,6 +307,10 @@ async function avviaServer({ port, dataDir }) {
       PORT: String(port),
       DATA_DIR: dataDir,
       ADMIN_TOKEN: 'lw-admin-TEST',
+      // La parte D esegue molte mutazioni ravvicinate (pairing, comandi,
+      // conferme, kill switch): il limiter di mutazione e' coperto da test
+      // dedicati (hardening4) e qui lo alziamo per non mascherare esiti.
+      MUTATION_MAX: '1000',
       LONEWOLF_API_KEYS: JSON.stringify({ 'viewer-key-123456': 'viewer' })
     },
     stdio: ['ignore', 'ignore', 'pipe']
@@ -345,22 +399,163 @@ async function parteD() {
     });
     check('D8 comando fuori allowlist -> 400', cmdFuori.status === 400);
 
-    // Comando critico senza conferma
+    // CONFERME TOOLPLUS (Fase 3.7.3): il booleano confirm:true del client NON
+    // e' piu' una conferma; serve la macchina a stati (request/approve/claim).
     const cmdCritico = await request(PORTA, 'POST', '/api/agent-link/commands', {
       headers: ADMIN,
       body: { agentId: AGENTE, operazione: 'server.stop', args: { graceful: true } }
     });
+    const criticoBody = JSON.parse(cmdCritico.body);
     check(
-      'D9 comando critico senza confirm -> 409 requiresConfirmation',
-      cmdCritico.status === 409 && JSON.parse(cmdCritico.body).requiresConfirmation === true
+      'D9 comando critico senza conferma -> 409 requiresConfirmation con confirmationId',
+      cmdCritico.status === 409 &&
+        criticoBody.requiresConfirmation === true &&
+        typeof criticoBody.confirmationId === 'string'
     );
 
-    // Comando critico con conferma
+    const cmdVecchioStile = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: { agentId: AGENTE, operazione: 'server.stop', args: { graceful: true }, confirm: true }
+    });
+    check(
+      'D9b confirm:true al vecchio stile ignorato -> 409 (non e\u2019 una conferma)',
+      cmdVecchioStile.status === 409 && JSON.parse(cmdVecchioStile.body).requiresConfirmation === true
+    );
+
+    const rifiuto = await request(PORTA, 'POST', `/api/tools/confirmations/${criticoBody.confirmationId}/reject`, {
+      headers: ADMIN,
+      body: {}
+    });
+    check('D9c rifiuto esplicito admin -> 200', rifiuto.status === 200);
+    const cmdRifiutata = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: {
+        agentId: AGENTE,
+        operazione: 'server.stop',
+        args: { graceful: true },
+        confirmationId: criticoBody.confirmationId
+      }
+    });
+    check('D9d conferma rifiutata -> 403', cmdRifiutata.status === 403);
+
+    // Flusso completo valido: request -> approve -> claim -> comando pending.
+    async function flussoCritico(headersRichiesta, args, headersClaim, { noClaim = false } = {}) {
+      const richiesta = await request(PORTA, 'POST', '/api/agent-link/commands', {
+        headers: headersRichiesta,
+        body: { agentId: AGENTE, operazione: 'server.stop', args }
+      });
+      if (richiesta.status !== 409) return { richiesta };
+      const cid = JSON.parse(richiesta.body).confirmationId;
+      const approvazione = await request(PORTA, 'POST', `/api/tools/confirmations/${cid}/confirm`, {
+        headers: ADMIN,
+        body: {}
+      });
+      if (approvazione.status !== 200 || noClaim) return { richiesta, approvazione, cid };
+      const consumo = await request(PORTA, 'POST', '/api/agent-link/commands', {
+        headers: headersClaim || headersRichiesta,
+        body: { agentId: AGENTE, operazione: 'server.stop', args, confirmationId: cid }
+      });
+      return { richiesta, approvazione, consumo, cid };
+    }
+
+    const flussoOk = await flussoCritico(ADMIN, { graceful: true });
+    check(
+      'D9f comando critico con conferma approvata -> 200 (pending in coda)',
+      flussoOk.consumo &&
+        flussoOk.consumo.status === 200 &&
+        JSON.parse(flussoOk.consumo.body).comando.stato === 'pending'
+    );
+    const idStop = flussoOk.consumo ? JSON.parse(flussoOk.consumo.body).comando.id : null;
+    const annullaStop = await request(PORTA, 'POST', `/api/agent-link/commands/${idStop}/cancel`, {
+      headers: ADMIN,
+      body: {}
+    });
+    check('D9g annullamento del comando critico -> cancelled', annullaStop.status === 200);
+
+    const cmdRiuso = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: { agentId: AGENTE, operazione: 'server.stop', args: { graceful: true }, confirmationId: flussoOk.cid }
+    });
+    check('D9h stessa conferma riutilizzata -> 403 (consumo atomico monouso)', cmdRiuso.status === 403);
+
+    const flussoAlterato = await flussoCritico(ADMIN, { graceful: true });
+    const consumoAlterato = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: {
+        agentId: AGENTE,
+        operazione: 'server.stop',
+        args: { graceful: false },
+        confirmationId: flussoAlterato.cid
+      }
+    });
+    check('D9i parametri alterati al claim -> 403', consumoAlterato.status === 403);
+
+    // Agente differente: seconda identita' agente pairing/approvata.
+    const cp2 = crypto.generateKeyPairSync('ed25519');
+    const pair2 = await request(PORTA, 'POST', '/api/agent-link/pair-requests', {
+      headers: ADMIN,
+      body: { publicKeyPem: cp2.publicKey.export({ type: 'spki', format: 'pem' }).trim(), nome: 'agente-2' }
+    });
+    const requestId2 = JSON.parse(pair2.body).requestId;
+    const approva2 = await request(PORTA, 'POST', `/api/agent-link/pair-requests/${requestId2}/approve`, {
+      headers: ADMIN,
+      body: {}
+    });
+    const AGENTE2 = JSON.parse(approva2.body).agentId;
+    const flussoAgente2 = await flussoCritico(ADMIN, { graceful: true });
+    const consumoAltroAgente = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: { agentId: AGENTE2, operazione: 'server.stop', args: { graceful: true }, confirmationId: flussoAgente2.cid }
+    });
+    check('D9l conferma approvata per un agente non usabile per un altro -> 403', consumoAltroAgente.status === 403);
+
+    // Identita' differente: seconda chiave admin (richiedente vincolato).
+    const k2admin = await request(PORTA, 'POST', '/api/security/keys/create', {
+      headers: ADMIN,
+      body: { role: 'admin' }
+    });
+    const ADMIN2 = { 'x-lonewolf-key': JSON.parse(k2admin.body).key };
+    const flussoIdentita = await flussoCritico(ADMIN, { graceful: true });
+    const consumoAltraIdentita = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN2,
+      body: { agentId: AGENTE, operazione: 'server.stop', args: { graceful: true }, confirmationId: flussoIdentita.cid }
+    });
+    check(
+      'D9m conferma di un\u2019identita\u2019 non usabile da un\u2019altra -> 403',
+      consumoAltraIdentita.status === 403
+    );
+
+    // Kill switch attivo AL CLAIM: il verify fallisce, l'approvazione NON e'
+    // consumata: dopo il rilascio la stessa conferma e' utilizzabile.
+    // Conferma approvata ma NON consumata: il kill switch deve bloccare il
+    // claim (403) SENZA consumare l'approvazione.
+    const flussoKS = await flussoCritico(ADMIN, { graceful: true }, null, { noClaim: true });
+    await request(PORTA, 'POST', '/api/agent-link/kill-switch', { headers: ADMIN, body: { attivo: true } });
+    const claimConKS = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: { agentId: AGENTE, operazione: 'server.stop', args: { graceful: true }, confirmationId: flussoKS.cid }
+    });
+    check('D9n kill switch attivo al claim -> 403', claimConKS.status === 403);
+    await request(PORTA, 'POST', '/api/agent-link/kill-switch', { headers: ADMIN, body: { attivo: false } });
+    const claimPostKS = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: { agentId: AGENTE, operazione: 'server.stop', args: { graceful: true }, confirmationId: flussoKS.cid }
+    });
+    check(
+      'D9o dopo il rilascio il kill switch il claim riesce (approvazione non consumata dal fallimento)',
+      claimPostKS.status === 200
+    );
+    if (claimPostKS.status === 200) {
+      const idStopKS = JSON.parse(claimPostKS.body).comando.id;
+      await request(PORTA, 'POST', `/api/agent-link/commands/${idStopKS}/cancel`, { headers: ADMIN, body: {} });
+    }
+
+    // Comando non critico: invariato (allowlist + validazione argomenti).
     const cmdOk = await request(PORTA, 'POST', '/api/agent-link/commands', {
       headers: ADMIN,
-      body: { agentId: AGENTE, operazione: 'server.status', args: {}, confirm: false }
+      body: { agentId: AGENTE, operazione: 'server.status', args: {} }
     });
-    check('D10 comando non critico senza confirm -> 200', cmdOk.status === 200);
+    check('D10 comando non critico -> 200', cmdOk.status === 200);
     const comando = JSON.parse(cmdOk.body).comando;
 
     // Consegna con firma valida
