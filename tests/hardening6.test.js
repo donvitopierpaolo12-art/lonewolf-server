@@ -669,6 +669,187 @@ if (esito.ok && !esito.saltato) {
     fs.rmSync(path.dirname(fileEsistente), { recursive: true, force: true });
   }
 
+  console.log('--- D: FAIL-CLOSED CONTROLLO DIRECTORY (Fase 20.2) ---');
+
+  // Child semplice: tenta l'acquisizione del lock e riporta l'esito.
+  function acquisizioneSemplice(dir) {
+    return childJson(
+      `const esito = persist.acquisisciLockIstanza();
+    console.log(JSON.stringify({ ok: esito.ok === true, reason: esito.reason || '', saltato: esito.saltato || null }));`,
+      { DATA_DIR: dir }
+    );
+  }
+
+  // Child con fs.readdirSync patchato per simulare l'errore filesystem:
+  // il patch avviene DOPO il require di persist (la funzione chiama
+  // fs.readdirSync a runtime), quindi la scansione del controllo
+  // post-creazione fallisce davvero nel processo figlio.
+  function acquisizioneConErroreReaddir(dir, code) {
+    return childJson(
+      `const fsx = require('node:fs');
+    const err = new Error('errore simulato');
+    err.code = ${JSON.stringify(code)};
+    fsx.readdirSync = () => {
+      throw err;
+    };
+    const esito = persist.acquisisciLockIstanza();
+    console.log(JSON.stringify({ ok: esito.ok === true, reason: esito.reason || '', saltato: esito.saltato || null }));`,
+      { DATA_DIR: dir }
+    );
+  }
+
+  // Lock estraneo con pid VIVO (quello del processo di test stesso).
+  function lockEstraneoConPidVivo(dir) {
+    const file = path.join(dir, 'server.lock.foreign');
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    return file;
+  }
+
+  function lockIntattoConPid(file, pid) {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8')).pid === pid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // D1 (Test A): directory leggibile e vuota -> acquisizione confermata.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const out = acquisizioneSemplice(dir);
+    check('D1: acquisizione confermata in directory vuota leggibile', out.ok === true);
+    check('D1: nessuna modalita\u2019 degradata e nessun giaPosseduto', out.saltato === null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // D2 (Test B): altro lock vivo -> rifiuto esplicito.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const estraneo = lockEstraneoConPidVivo(dir);
+    const out = acquisizioneSemplice(dir);
+    check(
+      'D2: acquisizione rifiutata con pid vivo estraneo',
+      out.ok === false && new RegExp(`gi\\u00e0 in uso \\(pid ${process.pid}\\)`).test(out.reason),
+      out.reason
+    );
+    check('D2: lock estraneo intatto', lockIntattoConPid(estraneo, process.pid));
+    check('D2: lock proprio ritirato dopo il rifiuto', !fs.existsSync(path.join(dir, 'server.lock')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // D3 (Test C): lock malformato -> fail-closed, MAI interpretato come assenza.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const estraneo = path.join(dir, 'server.lock.foreign');
+    fs.writeFileSync(estraneo, 'non-json{{{');
+    const out = acquisizioneSemplice(dir);
+    check(
+      'D3: lock malformato non interpretato come assenza di lock',
+      out.ok === false && /lock illeggibile, rimozione manuale richiesta/.test(out.reason),
+      out.reason
+    );
+    check('D3: lock malformato preservato (nessuna cancellazione)', fs.existsSync(estraneo));
+    check('D3: lock proprio ritirato dopo il rifiuto', !fs.existsSync(path.join(dir, 'server.lock')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // D4 (Test D): EACCES su readdirSync -> verifica non completabile, fail-closed.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const estraneo = lockEstraneoConPidVivo(dir);
+    const out = acquisizioneConErroreReaddir(dir, 'EACCES');
+    check(
+      'D4 (EACCES): acquisizione NON confermata (fail-closed)',
+      out.ok === false && /non completabile/.test(out.reason),
+      out.reason
+    );
+    check('D4 (EACCES): nessuna modalita\u2019 degradata dichiarata', out.saltato === null);
+    check('D4 (EACCES): lock estraneo intatto', lockIntattoConPid(estraneo, process.pid));
+    check('D4 (EACCES): lock proprio ritirato', !fs.existsSync(path.join(dir, 'server.lock')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // D5 (Test E): EIO su readdirSync -> rifiuto, mai "directory vuota".
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const estraneo = lockEstraneoConPidVivo(dir);
+    const out = acquisizioneConErroreReaddir(dir, 'EIO');
+    check(
+      'D5 (EIO): acquisizione NON confermata (fail-closed)',
+      out.ok === false && /non completabile/.test(out.reason),
+      out.reason
+    );
+    check('D5 (EIO): nessuna modalita\u2019 degradata dichiarata', out.saltato === null);
+    check('D5 (EIO): lock estraneo intatto', lockIntattoConPid(estraneo, process.pid));
+    check('D5 (EIO): lock proprio ritirato', !fs.existsSync(path.join(dir, 'server.lock')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // D6 (Test F): ENOENT su readdirSync (directory scomparsa durante il
+  // controllo) -> il controllo NON e' riuscito, mai acquisizione autorizzata.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const estraneo = lockEstraneoConPidVivo(dir);
+    const out = acquisizioneConErroreReaddir(dir, 'ENOENT');
+    check(
+      'D6 (ENOENT): acquisizione NON confermata (fail-closed)',
+      out.ok === false && /non completabile/.test(out.reason),
+      out.reason
+    );
+    check('D6 (ENOENT): ENOENT non trattato come modalita\u2019 degradata', out.saltato === null);
+    check('D6 (ENOENT): lock estraneo intatto', lockIntattoConPid(estraneo, process.pid));
+    check('D6 (ENOENT): lock proprio ritirato', !fs.existsSync(path.join(dir, 'server.lock')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // D7 (Test G): ritiro e rilascio SOLO del lock proprio, con verifica di
+  // identita': B non puo' rimuovere il lock di A, il lock di A resta intatto.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-h6-dir-'));
+    const lockPath = path.join(dir, 'server.lock');
+    const scriptA = `const persist = require(${JSON.stringify(path.join(ROOT, 'src/persist/stateStore'))});
+const esito = persist.acquisisciLockIstanza();
+console.log(JSON.stringify({ ok: esito.ok === true, saltato: esito.saltato || null }));
+setInterval(() => {}, 1000);`;
+    const procA = spawn(process.execPath, ['-e', scriptA], {
+      env: { ...process.env, DATA_DIR: dir },
+      stdio: ['ignore', 'ignore', 'ignore']
+    });
+    let lockDiA = false;
+    for (let i = 0; i < 50; i += 1) {
+      lockDiA = lockIntattoConPid(lockPath, procA.pid);
+      if (lockDiA) break;
+      await sleep(100);
+    }
+    check('D7: processo A detiene il lock', lockDiA);
+    if (lockDiA) {
+      const outB = childJson(
+        `const esito = persist.acquisisciLockIstanza();
+    const rilascio = persist.rilasciaLockIstanza();
+    console.log(JSON.stringify({ ok: esito.ok === true, reason: esito.reason || '', saltato: esito.saltato || null, rilascio }));`,
+        { DATA_DIR: dir }
+      );
+      check(
+        'D7: B rifiutato (istanza gia\u2019 in uso con pid di A)',
+        outB.ok === false && new RegExp(`pid ${procA.pid}`).test(outB.reason),
+        outB.reason
+      );
+      check('D7: B NON riesce a rilasciare il lock altrui', outB.rilascio === false);
+      check('D7: lock di A intatto dopo il tentativo di B', lockIntattoConPid(lockPath, procA.pid));
+      procA.kill('SIGKILL');
+      await new Promise((r) => procA.once('exit', r));
+      const outC = acquisizioneSemplice(dir);
+      check('D7: lock stantio di A reclamabile da C (nessun blocco permanente)', outC.ok === true);
+    } else {
+      procA.kill('SIGKILL');
+      await new Promise((r) => procA.once('exit', r));
+      ['B rifiutato', 'B rilascio negato', 'lock di A intatto', 'reclaim dopo morte di A'].forEach((nome) =>
+        check(`D7: ${nome}`, false, 'A non ha acquisito il lock')
+      );
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
   console.log(`\nHARDENING6: ${pass} PASS, ${fail} FAIL`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((err) => {

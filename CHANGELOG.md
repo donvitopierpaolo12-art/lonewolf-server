@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.7.2 — Fase 20.2: controllo directory del lock fail-closed
+
+### Fail-closed della scansione dei lock (stateStore)
+- `altriLockVivi()` ritorna ora un esito strutturato `{ok, vivi, malformati, error}`: `ok:false` significa controllo NON completabile (errore di `fs.readdirSync`, es. EACCES/EIO/ENOENT), MAI "directory vuota".
+- `confermaDopoCreazione()` rifiuta l'acquisizione (`istanza già in uso: verifica del lock non completabile (...)`) quando la scansione fallisce: impossibilità di verificare = impossibilità di confermare il lock. Il proprio lock viene ritirato (solo dopo verifica che appartenga a questo processo) e i lock estranei non vengono mai toccati.
+- Nessun fallback permissivo e nessun declassamento a modalità degradata: un errore filesystem durante la scansione produce un rifiuto esplicito (riprovare o rimozione manuale), mai un'acquisizione confermata senza verifica.
+
+### Test
+- `tests/hardening6.test.js` estesa a 68 check (sezione D): acquisizione in directory vuota, lock estraneo vivo, lock malformato, errori simulati EACCES/EIO/ENOENT su `fs.readdirSync` in processi figli reali (rifiuto fail-closed, nessuna modalità degradata, lock estraneo intatto, ritiro del solo lock proprio), rilascio del lock altrui negato con verifica di identità e reclaim del lock stantio.
+
 ## 2.7.1 — Fase 20.1: sicurezza e concorrenza (anti-downgrade ancora, lock atomico rev. 2, rilascio lock a fine shutdown)
 
 ### Anti-downgrade dell'ancora esterna (stateStore)

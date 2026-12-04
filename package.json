@@ -1,6 +1,6 @@
 {
   "name": "lonewolf-server",
-  "version": "2.7.1",
+  "version": "2.7.2",
   "description": "LONEWOLF SERVER - Piattaforma AI modulare, multi-agente, sicura e monitorabile",
   "main": "server.js",
   "engines": {

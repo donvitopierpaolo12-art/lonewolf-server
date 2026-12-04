@@ -182,16 +182,21 @@ function attesaLockSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// Scansiona gli altri file 'server.lock*' del DATA_DIR. Ritorna i possessori
-// VIVI e i file non verificabili (malformati: blocco conservativo). I claim
-// orfani di un possessore morto vengono rimossi (best effort): nessuno puo'
-// piu' rivendicarli e non sono prova di alcun possessore vivo.
+// Scansiona gli altri file 'server.lock*' del DATA_DIR. Ritorna un esito
+// STRUTTURATO che distingue esplicitamente (Fase 20.2):
+//  - ok:true  -> controllo COMPLETATO: vivi/malformati sono affidabili;
+//  - ok:false -> controllo NON completabile (errore filesystem): il
+//               chiamante DEVE trattare l'esito come "verifica impossibile"
+//               e fail-closed, MAI come directory vuota (impossibilita' di
+//               verificare = impossibilita' di confermare il lock).
+// I claim orfani di un possessore morto vengono rimossi (best effort):
+// nessuno puo' piu' rivendicarli e non sono prova di alcun possessore vivo.
 function altriLockVivi(escludi) {
-  let nomi = [];
+  let nomi = null;
   try {
     nomi = fs.readdirSync(config.persist.dir).filter((f) => f.startsWith('server.lock'));
-  } catch (_) {
-    return { vivi: [], malformati: [] };
+  } catch (err) {
+    return { ok: false, vivi: [], malformati: [], error: err.message };
   }
   const vivi = [];
   const malformati = [];
@@ -223,7 +228,7 @@ function altriLockVivi(escludi) {
       }
     }
   }
-  return { vivi, malformati };
+  return { ok: true, vivi, malformati, error: null };
 }
 
 function ritiraLockProprio() {
@@ -243,8 +248,22 @@ function ritiraLockProprio() {
 // in caso contrario il lock dislocato di un altro processo e' in transizione e
 // il neo-creatore si RITIRA. Garantisce che non possano esistere due credenti
 // contemporanei anche durante le corse ABA del reclaim.
+// FAIL-CLOSED (Fase 20.2): se la scansione della directory NON e' completabile
+// (errore filesystem), l'assenza di altre istanze NON e' dimostrabile: il lock
+// appena creato viene RITIRATO (solo dopo verifica che appartenga a questo
+// processo) e l'acquisizione viene rifiutata. Se anche il ritiro non e'
+// verificabile, il file resta sul disco con il pid del processo corrente:
+// sara' un lock stantio reclamabile al prossimo avvio, mai un blocco
+// permanente e mai un secondo possessore.
 function confermaDopoCreazione() {
   const scanner = altriLockVivi(lockIstanzaPath);
+  if (!scanner.ok) {
+    ritiraLockProprio();
+    return {
+      ok: false,
+      reason: `istanza già in uso: verifica del lock non completabile (${scanner.error}): riprovare o rimozione manuale richiesta (${lockIstanzaPath})`
+    };
+  }
   if (scanner.vivi.length === 0 && scanner.malformati.length === 0) return { ok: true };
   ritiraLockProprio();
   const bloccoVivo = scanner.vivi[0];
