@@ -611,6 +611,22 @@ function requestContainment(source, requestedBy) {
   return { decision: 'richiesta rifiutata: soglie di sicurezza non raggiunte', enforced: false };
 }
 
+// VALIDAZIONE TIMESTAMP (Fase 18.3-A): accetta SOLO numeri finiti o stringhe
+// di sole cifre (tolleranza per stati salvati da versioni con serializzazione
+// differente). Ogni altro valore (assente, NaN, Infinity, negativo, decimale
+// con testo, oggetto, booleano) e' SCARTATO: nessuna eccezione, nessun
+// fallback silenzioso a valori inventati.
+function parseTimestamp(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const intero = Math.floor(value);
+    return intero > 0 ? intero : null;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    return Number(value);
+  }
+  return null;
+}
+
 function collect() {
   return {
     counters: { ...counters },
@@ -620,6 +636,13 @@ function collect() {
       reason: entry.reason,
       at: entry.at
     })),
+    // Fase 18.3-A: la saturazione fail-closed della mappa dei blocchi e'
+    // parte dello stato di protezione. Senza persistenza, un salvataggio e un
+    // riavvio cancellano il rifiuto delle sorgenti non tracciate (perdita di
+    // protezione). activeUntil 0 = nessuna saturazione.
+    blockedOverflow: {
+      activeUntil: blockedOverflow.activeUntil
+    },
     log: log.slice(0, 100)
   };
 }
@@ -703,6 +726,35 @@ function restore(data) {
       if (entry && typeof entry.type === 'string' && typeof entry.ts === 'string') log.push(entry);
     }
   }
+  // RIPRISTINO DELLA SATURAZIONE (Fase 18.3-A): gli snapshot piu' vecchi non
+  // contengono la sezione (compatibilita' totale: nessun comportamento nuovo
+  // per dati assenti); dati malformati o timestamp non validi sono scartati;
+  // saturazioni GIA' SCADUTE non vengono ripristinate; il ripristino NON puo'
+  // ACCORCIARE una protezione runtime piu' lunga (vale solo il massimo); il
+  // timestamp accettato e' limitato a now + blockDurationMs perche' nessuna
+  // attivazione legittima supera questo orizzonte (il valore e' sempre
+  // "now di attivazione + blockDurationMs"): un dato corrotto non puo' creare
+  // blocchi permanenti arbitrari, ma la protezione legittima resta intatta.
+  // La sezione e' elaborata DOPO il log: l'evento 'blocked_overflow_restored'
+  // entra nel log corrente senza impedire il ripristino del log persistito.
+  if (data.blockedOverflow !== undefined) {
+    const sezione = data.blockedOverflow;
+    if (sezione && typeof sezione === 'object' && !Array.isArray(sezione)) {
+      const ripristinato = parseTimestamp(sezione.activeUntil);
+      const nowRestore = Date.now();
+      if (ripristinato !== null && ripristinato > nowRestore && ripristinato > blockedOverflow.activeUntil) {
+        const limiteLegittimo = nowRestore + config.security.blockDurationMs;
+        blockedOverflow.activeUntil = Math.min(ripristinato, limiteLegittimo);
+        recordEvent(
+          'blocked_overflow_restored',
+          'sistema',
+          `Saturazione della mappa dei blocchi ripristinata dallo stato salvato (fino a ${new Date(
+            blockedOverflow.activeUntil
+          ).toISOString()})`
+        );
+      }
+    }
+  }
 }
 
 function noteSystemEvent(type, detail) {
@@ -774,5 +826,8 @@ module.exports = {
   decodeCandidates,
   adminAuthGate,
   noteAdminAuthFailure,
-  resetAdminAuthFailures
+  resetAdminAuthFailures,
+  // Osservabilita' e test (Fase 18.3-A): scadenza corrente della saturazione
+  // della mappa dei blocchi (0 = nessuna saturazione attiva).
+  blockedOverflowUntil: () => blockedOverflow.activeUntil
 };
