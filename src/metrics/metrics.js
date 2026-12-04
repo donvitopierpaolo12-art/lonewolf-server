@@ -11,6 +11,29 @@ const routes = new Map();
 const statusCodes = new Map();
 let totalRequests = 0;
 
+// CAP DELLA MAPPA DELLE ROUTE (audit finale): le route NON riconosciute dal
+// router (404 su /api/<path> arbitrari) generano una chiave per path distinto;
+// senza cap, un flood di path univoci fa crescere la mappa (e lo stato
+// persistito da collect/restore) senza tetto. Come nelle strutture di
+// sicurezza (Fase 18): eviction deterministica SOLO quando la mappa e' piena
+// (O(n) in quel caso, zero costo sulle richieste normali), eliminando
+// l'ingresso con conteggio MINORE — le route legittime ad alto traffico
+// sopravvivono, il flood a 1 richiesta per path si auto-elimina.
+const MAX_ROUTES = 500;
+
+function ensureRoutesCapacity(key) {
+  if (routes.size < MAX_ROUTES || routes.has(key)) return;
+  let minKey = null;
+  let minCount = Infinity;
+  for (const [k, v] of routes) {
+    if (v.count < minCount) {
+      minCount = v.count;
+      minKey = k;
+    }
+  }
+  if (minKey !== null) routes.delete(minKey);
+}
+
 let lastCpuSnapshot = os.cpus();
 let lastProcCpu = process.cpuUsage();
 let lastSampleAt = Date.now();
@@ -58,6 +81,7 @@ function trackRequest(route, method, statusCode, durationMs) {
   statusCodes.set(statusCode, (statusCodes.get(statusCode) || 0) + 1);
 
   const key = `${method} ${route}`;
+  ensureRoutesCapacity(key);
   const entry = routes.get(key) || { count: 0, totalMs: 0, errors: 0 };
   entry.count += 1;
   entry.totalMs += durationMs;
@@ -136,7 +160,7 @@ function collect() {
   return {
     totalRequests,
     statusCodes: [...statusCodes.entries()],
-    routes: [...routes.entries()].map(([key, entry]) => ({ key, ...entry }))
+    routes: [...routes.entries()].slice(0, MAX_ROUTES).map(([key, entry]) => ({ key, ...entry }))
   };
 }
 
@@ -152,7 +176,7 @@ function restore(data) {
     }
   }
   if (Array.isArray(data.routes)) {
-    for (const row of data.routes) {
+    for (const row of data.routes.slice(0, MAX_ROUTES)) {
       if (!row || typeof row.key !== 'string') continue;
       const count = Number(row.count);
       const totalMs = Number(row.totalMs);
@@ -160,6 +184,10 @@ function restore(data) {
       if (!Number.isFinite(count) || count <= 0) continue;
       const existing = routes.get(row.key) || { count: 0, totalMs: 0, errors: 0 };
       if (count > existing.count) {
+        // Il ripristino rispetta lo stesso cap della raccolta runtime
+        // (audit finale): uno stato persistito non puo' re-ingrossare la
+        // mappa oltre MAX_ROUTES.
+        ensureRoutesCapacity(row.key);
         routes.set(row.key, {
           count: Math.floor(count),
           totalMs: Number.isFinite(totalMs) && totalMs > existing.totalMs ? totalMs : existing.totalMs,
@@ -175,4 +203,4 @@ persist.registerValidator('metrics', (data) =>
   Boolean(data && (Number.isFinite(Number(data.totalRequests)) || Array.isArray(data.routes)))
 );
 
-module.exports = { start, stop, sample, current: current_, trackRequest, collect, restore };
+module.exports = { start, stop, sample, current: current_, trackRequest, collect, restore, MAX_ROUTES };
