@@ -44,7 +44,7 @@ Una risposta HTTP 200 NON è automaticamente un successo: deve rispettare il pro
 `TOOL_TIMEOUT_MS` (5000) · `TOOL_MAX_OUTPUT_BYTES` (262144) · `TOOL_CONFIRM_TTL_MS` (300000)
 
 ### Persistenza
-`DATA_DIR` · `STATE_SAVE_MS` (10000) · `SHUTDOWN_TIMEOUT_MS` (5000)
+`DATA_DIR` · `STATE_SAVE_MS` (10000) · `SHUTDOWN_TIMEOUT_MS` (5000) · `PERSIST_HMAC_KEY` (min 32 caratteri; HMAC-SHA256 dello stato, rotazione con `PERSIST_HMAC_KEY_PREVIOUS`) · `PERSIST_HMAC_REQUIRED` (`true` = fail-closed senza chiave) · `PERSIST_HMAC_MIGRATE` (`legacy` = migrazione una tantum degli stati pre-HMAC)
 
 ## Comandi
 

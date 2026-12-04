@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.6.0 — Fase 19: hardening finale (quarantena unica, HMAC della persistenza, revoca runtime delle API key)
+
+### Quarantena condivisa anti-collisione (stateStore)
+- NUOVA funzione unica `quarantaFile(source, tipo)` per i rami `corrupt` e `tamper`: rinomina sempre il file EFFETTIVAMENTE selezionato (anche `state.json.tmp`), genera nomi univoci con suffisso progressivo `-N` (mai sovrascritture di prove, nemmeno nello stesso millisecondo), gestisce file mancanti ed errori di rinomina PRESERVANDO il file originale.
+- Nuova suite `tests/hardening4.test.js` (44 check): tamper su main, tamper su tmp, collisione destinazione, errore di rinomina (chmod), doppia quarantena, recupero successivo.
+
+### Autenticazione HMAC della persistenza (Fase 19)
+- `PERSIST_HMAC_KEY` (min 32 caratteri, fail-fast se debole): ogni salvataggio aggiunge un HMAC-SHA256 del payload al busto; chiave esterna al file, mai loggata, confronto sempre timing-safe.
+- Load fail-closed: HMAC alterato/errato o di tipo errato -> `tamper` + quarantena + nessun dato; file firmato letto senza chiave -> `tamper` (NESSUN downgrade automatico); file legacy senza HMAC con chiave configurata -> `tamper` salvo migrazione esplicita `PERSIST_HMAC_MIGRATE=legacy` (il primo salvataggio firma lo stato); `PERSIST_HMAC_REQUIRED=true` senza chiave -> modalita degradata senza ripristini ne salvataggi non autenticati.
+- Rotazione senza perdita di dati: `PERSIST_HMAC_KEY_PREVIOUS` accetta gli stati firmati con la chiave precedente (con evento) e il primo salvataggio completa la rotazione.
+- Test dedicati: HMAC valido/alterato/payload modificato con checksum ricalcolato, chiave mancante/errata, tipo errato (no bypass), rotazione, migrazione, downgrade bloccato, recovery post-crash dal `.tmp` firmato.
+
+### Revoca runtime delle API key (Fase 19)
+- `POST /api/security/keys/revoke` e `POST /api/security/keys/reload` (SOLO admin, coperti dal limiter di mutazione): revoca immediata e aggiornamento delle chiavi SENZA riavvio.
+- La revoca vince sempre: chiave revocata -> `401` + evento `auth_key_rivocata_usata` a ogni tentativo, sopravvive a reload E riavvii (lista hash revocati persistita nella nuova sezione `auth` dello stato; i vecchi stati senza sezione restano compatibili).
+- Solo hash SHA-256 in memoria e id pubblici `key-<prefisso hash>` in eventi/risposte: nessuna chiave in chiaro (verificato sui log reali del server).
+
+### Dipendenze
+- `prettier` 3.10.1 -> 3.10.2 (patch, lockfile aggiornato).
+- Major NON aggiornate volutamente (documentate): `express` 4.x -> 5.x (API routing/path-to-regexp incompatibili, alto rischio di regressione), `eslint` 9.x -> 10.x e `globals` 15.x -> 17.x (tool di sviluppo, config API incompatibile), `@eslint/js` 9.x -> 10.x (accoppiato a eslint 10). Nessuna vulnerabilita nota su tutte.
+
 ## 2.5.2 — Fase 17.2: limiter dedicato all'autenticazione di /api/security/unblock (in corso, non ancora rilasciata)
 
 ### Sicurezza — anti brute force del token amministratore (Fase 17.2)

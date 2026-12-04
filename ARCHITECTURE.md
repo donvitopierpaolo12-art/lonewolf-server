@@ -53,7 +53,7 @@
 - **Reasoning**: richiesta -> guardrail prompt injection -> piano (analizza / pianifica / elabora) -> provider con fallback+retry oppure esecuzione deterministica -> response validator -> contesto + memoria -> risposta con audit trail.
 - **Task multi-agente**: POST /api/orchestrator/task -> planner -> analyst (retry 1) -> developer/researcher condizionali -> verifyResult cross-check -> cross-review registrata (Fase 15.3) -> risposta aggregata; timeout per passo, scarto duplicati.
 - **Tool execution**: check kill switch -> governance assertAllowed (Fase 15.1) -> permessi RBAC -> schema args -> (dangerLevel high -> conferma umana) -> handler con timeout -> controllo dimensione output -> audit.
-- **Persistenza**: ogni cambio stato -> save debounced -> scrittura atomica con checksum -> all'avvio classificazione fresh/ok/incomplete/corrupt/tamper.
+- **Persistenza**: ogni cambio stato -> save debounced -> scrittura atomica con checksum (piu HMAC-SHA256 con `PERSIST_HMAC_KEY`, Fase 19) -> all'avvio classificazione fresh/ok/incomplete/corrupt/tamper; quarantena unica anti-collisione (`quarantaFile`) per corrupt e tamper sul file effettivamente selezionato. La sezione `auth` persiste le chiavi API revocate a runtime (la revoca sopravvive ai riavvii).
 
 ## Agent Governance (Fase 15)
 

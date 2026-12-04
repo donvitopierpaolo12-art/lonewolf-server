@@ -22,6 +22,8 @@ Ruoli: `viewer` (lettura aree protette) < `operator` (esecuzione AI/tool/task) <
 | GET | `/api/events` | Flusso SSE (snapshot, metrics, security, agents) |
 | GET | `/api/agents` | Stato CORE e GUARD, registro, comunicazioni |
 | POST | `/api/security/unblock` | Sblocco IP (admin; IPv4 e IPv6) |
+| POST | `/api/security/keys/reload` | Ricarica le API key dall'ambiente senza riavvio (admin; Fase 19) |
+| POST | `/api/security/keys/revoke` | Revoca (o ripristina) una chiave API a runtime (admin; Fase 19) |
 
 ### Sblocco amministrativo e limiter dedicato (Fase 17.2)
 
@@ -42,6 +44,22 @@ endpoint ha un limiter dedicato per IP normalizzato:
 - un'autenticazione VALIDA azzera il contatore della sorgente;
 - lo sblocco manuale di un IP azzera anche il suo contatore di fallimenti;
 - gli altri endpoint NON sono influenzati da questo limiter.
+
+### Gestione runtime delle chiavi API (Fase 19)
+
+Endpoint NON pubblici: richiedono il ruolo `admin` (via `x-lonewolf-admin` o
+chiave API con ruolo admin) e restano coperti dal limiter di mutazione per
+identita (`MUTATION_MAX`/`MUTATION_WINDOW_MS`).
+
+- `POST /api/security/keys/revoke` con body `{"id": "key-<prefisso hash>"}`:
+  revoca IMMEDIATA della chiave; le richieste successive con quella chiave
+  ricevono `401` e generano l'evento `auth_key_rivocata_usata`. La revoca
+  vince sempre su reload e riavvii (e persistita nello stato). Con
+  `{"id": "...", "ripristina": true}` una chiave revocata viene riabilitata.
+- `POST /api/security/keys/reload` (nessun body): ricarica `LONEWOLF_API_KEYS`
+  dall'ambiente aggiornato SENZA riavvio; le chiavi revocate restano revocate.
+- Le risposte contengono solo id pubblici (`key-<prefisso hash>`) e conteggi:
+  le chiavi in chiaro non compaiono mai in risposte, log o eventi.
 
 ## AI Core (Fase 8)
 
