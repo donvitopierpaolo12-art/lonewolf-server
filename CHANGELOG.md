@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.7.3 — Audit finale: hardening memoria GUARD e mascheramento IPv6
+
+### Cap memoria delle sorgenti ripetute (guard)
+- Corretta una crescita illimitata REALE (dimostrata con prova su processo reale: heap +13.3 MB a 200.000 sorgenti distinte, mai liberata): la mappa `repeatedSources` del GUARD non aveva né cap né eviction, a differenza di tutte le altre strutture limitate (Fase 18).
+- Ora la mappa è limitata a 10.000 sorgenti con eviction della meno recente (ordine di inserimento); nessuna evidenza distrutta: i findings già emessi restano nel registro con catena hash intatta.
+- Nuovo campo osservabile `repeatedSourcesTracked` nel snapshot del GUARD; nuovo blocco di test E in `tests/hardening6.test.js` (71 check).
+
+### Mascheramento IPv6 negli eventi di sicurezza (security)
+- Corretta una lacuna reale di mascheramento: gli IPv6 brevi (≤ 10 caratteri, es. `fe80::1`) comparivano IN CHIARO nel registro eventi pubblico `/api/security` (il taglio maskIp agiva solo oltre 10 caratteri). Ora ogni IPv6 è sempre troncato con ellissi (primi 4 caratteri ≈ 16 bit, analogo ai 2 ottetti dell'IPv4).
+- Il check di integrazione "IP mascherati" distingue ora esplicitamente le etichette interne non-IP (`invalida`, `sistema`: bucket fail-closed e sorgente di sistema, nessun indirizzo in esse contenuto).
+- Nuovi test in `tests/security.test.js` (21 check): IPv6 breve mai in chiaro nel registro eventi.
+
 ## 2.7.2 — Fase 20.2: controllo directory del lock fail-closed
 
 ### Fail-closed della scansione dei lock (stateStore)

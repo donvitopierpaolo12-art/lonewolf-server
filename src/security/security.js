@@ -256,6 +256,13 @@ function maskIp(ip) {
   if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
     return `${parts[0]}.${parts[1]}.xxx`;
   }
+  if (normalized.includes(':')) {
+    // IPv6 (audit): MAI in chiaro, nemmeno le forme brevi (es. 'fe80::1')
+    // che prima sfuggivano al taglio a 10 caratteri. Vengono conservati i
+    // primi 4 caratteri (fino a 16 bit, analogo ai 2 ottetti dell'IPv4)
+    // piu' ellissi: nessun indirizzo completo nel registro eventi.
+    return `${normalized.slice(0, 4)}…`;
+  }
   return normalized.length > 10 ? `${normalized.slice(0, 10)}…` : normalized;
 }
 

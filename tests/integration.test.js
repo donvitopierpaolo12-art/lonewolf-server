@@ -199,7 +199,16 @@ async function main() {
   check('registro eventi popolato', Array.isArray(sec.events) && sec.events.length > 0);
   check(
     'IP mascherati nel registro eventi',
-    sec.events.every((e) => !e.source || e.source.includes('xxx') || e.source.endsWith('…')),
+    sec.events.every(
+      (e) =>
+        !e.source ||
+        e.source.includes('xxx') ||
+        e.source.endsWith('…') ||
+        // Etichette interne non-IP (bucket fail-closed 'invalida', sorgente di
+        // sistema): non contengono alcun indirizzo, non sono divulgazioni.
+        e.source === 'invalida' ||
+        e.source === 'sistema'
+    ),
     JSON.stringify(sec.events.slice(0, 2).map((e) => e.source))
   );
 

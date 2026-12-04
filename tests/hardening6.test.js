@@ -868,6 +868,29 @@ setInterval(() => {}, 1000);`;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
+  console.log('--- E: CAP MEMORIA REPEATED SOURCES GUARD (audit) ---');
+  {
+    const eventBusLocale = require(path.join(ROOT, 'src/events/eventBus'));
+    const guardLocale = require(path.join(ROOT, 'src/agents/guard'));
+    guardLocale.start('hardening6-cap');
+    for (let i = 0; i < 10005; i += 1) {
+      eventBusLocale.publish('security', {
+        type: 'suspicious',
+        source: `10.${Math.floor(i / 65536) % 256}.${Math.floor((i % 65536) / 256)}.${i % 256}`,
+        detail: 'prova cap sorgenti ripetute'
+      });
+    }
+    const snap = guardLocale.snapshot();
+    check(
+      'E: mappa sorgenti ripetute NON cresce oltre il cap',
+      snap.repeatedSourcesTracked <= 10000,
+      `tracked=${snap.repeatedSourcesTracked}`
+    );
+    check('E: eviction non svuota la mappa (le sorgenti restano tracciate)', snap.repeatedSourcesTracked > 0);
+    check('E: registro guard con catena hash intatta dopo le evictions', guardLocale.verify());
+    guardLocale.stop();
+  }
+
   console.log(`\nHARDENING6: ${pass} PASS, ${fail} FAIL`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((err) => {

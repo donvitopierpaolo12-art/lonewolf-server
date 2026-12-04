@@ -78,6 +78,23 @@ async function main() {
   );
   check('middleware blocca anonimi', blocked === true);
 
+  console.log('--- MASCHERAMENTO IP NEGLI EVENTI (audit) ---');
+  // IPv6 breve: prima della correzione restava IN CHIARO nel registro eventi
+  // (maskIp tagliava solo oltre 10 caratteri). Il mascheramento deve valere
+  // per ogni forma di indirizzo reale.
+  {
+    const eventoV6 = security.requestContainment('fe80::1', 'test-mascheramento');
+    const registro = security.snapshot().events;
+    const fonteV6 = registro.find((e) => e.detail && e.detail.includes('test-mascheramento'));
+    check('evento di contenimento registrato per la prova IPv6', Boolean(fonteV6));
+    check(
+      'IPv6 breve mai in chiaro nel registro eventi',
+      Boolean(fonteV6) && fonteV6.source.endsWith('…') && !fonteV6.source.includes('::1'),
+      fonteV6 ? `source=${fonteV6.source}` : ''
+    );
+    check('decisione di contenimento restituita', Boolean(eventoV6 && eventoV6.decision));
+  }
+
   console.log('');
   console.log(`RISULTATO: ${passed} PASS, ${failed} FAIL`);
   process.exit(failed > 0 ? 1 : 0);
