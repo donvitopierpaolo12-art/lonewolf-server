@@ -176,6 +176,28 @@ function revoca(agentId, caller) {
   return { ok: true, agentId: entry.id };
 }
 
+// Riapplica le revoche preservate dall'overlay di un ripristino backup: se lo
+// stato ripristinato contiene un agente che era stato revocato DOPO la creazione
+// del backup, la revoca piu' recente deve prevalere (il restore non puo'
+// riattivare un agente revocato). Le entry gia' revocate o inesistenti sono
+// ignorate: nessun effetto collaterale su id sconosciuti.
+function riapplicaRevocate(agentiRevocati) {
+  let riapplicate = 0;
+  if (!Array.isArray(agentiRevocati)) return { riapplicate };
+  for (const item of agentiRevocati) {
+    const id = typeof item === 'string' ? item.slice(0, 50) : null;
+    if (!id) continue;
+    const entry = agenti.get(id);
+    if (!entry || entry.revoked) continue;
+    entry.revoked = true;
+    entry.enabled = false;
+    riapplicate += 1;
+    registra('revoca_preservata', `${id} resta revocato dopo ripristino backup (overlay)`);
+  }
+  if (riapplicate > 0) persist.saveSoon();
+  return { riapplicate };
+}
+
 function vistaPubblica(a) {
   return {
     id: a.id,
@@ -291,6 +313,7 @@ module.exports = {
   notaContatto,
   setKillSwitch,
   isKillSwitchAttivo,
+  riapplicaRevocate,
   collect,
   restore,
   snapshotAudit,

@@ -425,10 +425,18 @@ function leggiVecchioStato() {
         payload && payload.auth && Array.isArray(payload.auth.revoked)
           ? payload.auth.revoked.filter((h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
           : [],
-      killSwitch: payload && payload.killSwitch && payload.killSwitch.active === true ? payload.killSwitch : null
+      killSwitch: payload && payload.killSwitch && payload.killSwitch.active === true ? payload.killSwitch : null,
+      // AGENTI LOCALI (Fase 3.7.4): gli id revocati nello stato precedente
+      // (una revoca di agente non puo' essere annullata da un backup vecchio).
+      agentiRevocati:
+        payload && payload.localAgents && Array.isArray(payload.localAgents.agenti)
+          ? payload.localAgents.agenti
+              .filter((a) => a && a.revoked === true && typeof a.id === 'string' && a.id.length <= 50)
+              .map((a) => a.id)
+          : []
     };
   } catch (err) {
-    return { revoked: [], killSwitch: null };
+    return { revoked: [], killSwitch: null, agentiRevocati: [] };
   }
 }
 
@@ -503,6 +511,7 @@ function applicaRipristinoSePianificato() {
     overlay: {
       oldRevoked: vecchio.revoked,
       oldKillSwitch: vecchio.killSwitch,
+      oldAgentiRevocati: vecchio.agentiRevocati,
       newRevoked:
         nuovoPayload && nuovoPayload.auth && Array.isArray(nuovoPayload.auth.revoked) ? nuovoPayload.auth.revoked : []
     }

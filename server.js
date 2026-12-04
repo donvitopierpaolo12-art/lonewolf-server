@@ -17,6 +17,9 @@ const monitoring = require('./src/monitoring/alerts');
 // lock restano consultabili via GET /api/logs (con redazione dei segreti).
 const processLog = require('./src/logs/processLog');
 processLog.install();
+const localAgentQueue = require('./src/localAgents/queue');
+const localAgentProtocol = require('./src/localAgents/protocol');
+const localAgentRegistry = require('./src/localAgents/registry');
 
 // SINGLE-INSTANCE (Fase 20): un solo processo per DATA_DIR. Il lock contiene il
 // pid del possessore: dopo un crash senza cleanup il lock stantio viene
@@ -93,6 +96,36 @@ if (persisted.data) {
   orchestrator.restore(persisted.data.orchestrator);
   monitoring.restore(persisted.data.alerts);
   if (persisted.data.auth) auth.restore(persisted.data.auth);
+  // REGISTRO AGENTI (Fase 3.7.1): senza questo restore un riavvio avrebbe
+  // perso ogni pairing approvato, rendendo inutilizzabili coda e protocollo.
+  localAgentRegistry.restore(persisted.data.localAgents);
+  // CODA AGENTI LOCALI (Fase 3.7.1): ripristino rigoroso con scadenze
+  // originali (il riavvio non rinnova i TTL) e stati terminali conservati.
+  localAgentQueue.restore(persisted.data.localAgentQueue);
+  // ANTI-REPLAY (Fase 3.7.2): i nonce visti sopravvivono al riavvio.
+  localAgentProtocol.restore(persisted.data.agentNonces);
+}
+if (ripristino && ripristino.applied) {
+  // OVERLAY DI SICUREZZA DEL RIPRISTINO SUGLI AGENTI LOCALI (Fase 3.7.4):
+  // (a) un agente revocato PRIMA del backup resta revocato anche dopo il
+  // ripristino di uno stato piu' vecchio che lo mostrava abilitato;
+  // (b) la coda comandi proveniente dal backup e' ANNULLATA (non terminale):
+  // un backup non puo' rimettere in moto operazioni di una generazione
+  // precedente.
+  const overlayAgente = localAgentRegistry.riapplicaRevocate(ripristino.overlay.oldAgentiRevocati || []).riapplicate;
+  if (overlayAgente > 0) {
+    persisted.findings.push({
+      type: 'persist_incomplete',
+      detail: `overlay sicurezza ripristino: ${overlayAgente} agenti locali con revoca PRESERVATA dallo stato precedente`
+    });
+  }
+  const annullati = localAgentQueue.annullaPerRipristino(`backup ${ripristino.id}`);
+  if (annullati > 0) {
+    persisted.findings.push({
+      type: 'persist_incomplete',
+      detail: `overlay sicurezza ripristino: ${annullati} comandi agente non terminali ANNULLATI (provengono dal backup, non vengono rieseguiti)`
+    });
+  }
 }
 persisted.findings.forEach((finding) => security.noteSystemEvent(finding.type, finding.detail));
 
