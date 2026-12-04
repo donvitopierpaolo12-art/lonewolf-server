@@ -10,6 +10,7 @@ const aiRouter = require('./routes/ai');
 const toolsRouter = require('./routes/tools');
 const orchestratorRouter = require('./routes/orchestrator');
 const monitoringRouter = require('./routes/monitoring');
+const authRouter = require('./routes/auth');
 const config = require('./config');
 
 const app = express();
@@ -53,6 +54,7 @@ app.use('/api/ai', aiRouter);
 app.use('/api/tools', toolsRouter);
 app.use('/api/orchestrator', orchestratorRouter);
 app.use('/api/monitoring', monitoringRouter);
+app.use('/api/auth', authRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

@@ -89,6 +89,7 @@ jobs:
           node tests/taskPlanner.test.js
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
+          node tests/sessions.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
       # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).
@@ -113,6 +114,7 @@ jobs:
           node tests/taskPlanner.test.js
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
+          node tests/sessions.test.js
 
       - name: Test integrazione (server dedicato)
         env:
