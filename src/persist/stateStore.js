@@ -169,12 +169,52 @@ function pidLockVivo(pid) {
   }
 }
 
+// Pubblicazione ATOMICA del contenuto del lock (Fase 1-bis).
+// PRIMA (open 'wx' + writeSync) il file appariva sulla directory PRIMA del
+// contenuto: un lettore concorrente (altriLockVivi, o il percorso principale
+// letto da un altro aspirante possessore) poteva osservare un file VUOTO o
+// PARZIALE e classificarlo malformato (fail-closed). In una contesa su un lock
+// stantio questo faceva RITIRARE il creatore legittimo: la contesa poteva
+// finire SENZA vincitore (race riprodotta in tests/hardening6 B2).
+// ADESSO: contenuto scritto COMPLETO su un file provvisorio con nome FUORI dallo
+// spazio 'server.lock*' (invisibile alla scansione degli altri lock) e
+// pubblicato con fs.linkSync(), che fallisce con EEXIST se il percorso e'
+// gia' occupato (STESSA semantica O_EXCL di prima) e rende il contenuto
+// visibile in modo atomico: nessun lettore vede piu' un lock parziale.
+// Su filesystem senza supporto hardlink (es. FAT/exFAT) si ricade alla
+// creazione diretta 'wx': stessa finestra di transito di prima, nessuna
+// regressione, solo su quei filesystem.
 function scriviLockIstanza() {
-  const fd = fs.openSync(lockIstanzaPath, 'wx', 0o600);
+  const contenuto = JSON.stringify({ pid: process.pid, bootId: eventBus.bootId, at: new Date().toISOString() });
+  const provvisorio = path.join(
+    config.persist.dir,
+    `.lock-istanza-${process.pid}-${crypto.randomBytes(6).toString('hex')}`
+  );
+  const fd = fs.openSync(provvisorio, 'wx', 0o600);
   try {
-    fs.writeSync(fd, JSON.stringify({ pid: process.pid, bootId: eventBus.bootId, at: new Date().toISOString() }));
+    fs.writeSync(fd, contenuto);
+    fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+  try {
+    try {
+      fs.linkSync(provvisorio, lockIstanzaPath);
+    } catch (errLink) {
+      if (errLink.code === 'EEXIST') throw errLink;
+      const fdDiretto = fs.openSync(lockIstanzaPath, 'wx', 0o600);
+      try {
+        fs.writeSync(fdDiretto, contenuto);
+      } finally {
+        fs.closeSync(fdDiretto);
+      }
+    }
+  } finally {
+    try {
+      fs.unlinkSync(provvisorio);
+    } catch (_) {
+      // provvisorio gia' rimosso: nessun impatto
+    }
   }
 }
 
