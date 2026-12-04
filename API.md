@@ -218,3 +218,121 @@ approvata o gia rifiutata; `409` richiesta di conferma necessaria.
 ## Eventi SSE (tipi)
 
 `snapshot`, `metrics`, `security`, `security_observation`, `agents`, `sse_connect`, `sse_disconnect`, `ai`, `tools`, `alert`, `alert_resolved`, `bus_error`.
+
+## Sessioni web (Fase 3.1)
+
+Autenticazione browser senza token in localStorage: sessione in memoria
+(CSPRNG 32 byte), cookie `lw_session` HttpOnly, SameSite=Strict, Path=/.
+TTL assoluto 12 h, inattivita 30 min, massimo 100 sessioni (eviction LRU).
+Al riavvio tutte le sessioni muoiono (nessuna persistenza, scelta di
+sicurezza). L'id di sessione non compare mai in log, eventi o risposte.
+
+| Metodo | Endpoint | Ruolo | Descrizione |
+| ------ | -------- | ----- | ----------- |
+| POST | `/api/auth/login` | pubblico | `{key: "<chiave o ADMIN_TOKEN>"}` -> cookie di sessione + token CSRF nel corpo (una sola volta) |
+| GET | `/api/auth/csrf` | sessione | Token CSRF della sessione corrente |
+| POST | `/api/auth/logout` | sessione (CSRF) | Revoca della sessione corrente |
+| GET | `/api/auth/session` | sessione | Stato della sessione (ruolo, scadenze; nessun id) |
+| GET | `/api/auth/sessions` | admin | Elenco delle sessioni attive |
+| POST | `/api/auth/sessions/:id/revoke` | admin (CSRF) | Revoca individuale |
+| POST | `/api/auth/sessions/revoke-all` | admin (CSRF) | Revoca globale |
+
+Rotazione: ogni login revoca la sessione precedente e ne crea una nuova
+(l'id cambia sempre). La revoca di una chiave API invalida a catena le
+sessioni create con quella chiave.
+
+## CSRF (Fase 3.2)
+
+Token autenticato vincolato alla sessione: `HMAC-SHA256(segretoDiSessione,
+idHash)`, segreto casuale indipendente conservato solo in memoria, verifica
+timing-safe, consegnato UNA volta (mai in cookie). Obbligatorio su TUTTE le
+richieste mutative autenticate a cookie nell'header `x-lonewolf-csrf`; le
+richieste via header `x-lonewolf-*` sono esenti; policy Origin/Referer
+esplicita (allowlist loopback + CORS configurate, mai `*`).
+
+## Backup e ripristino (Fase 3.3)
+
+Backup in `<DATA_DIR>/backups`, identificativi e nomi generati dal server,
+scrittura atomica, verifica multi-livello (checksum per file, indice,
+HMAC e COERENZA DI GENERAZIONE tra stato e ancora: un HMAC valido con
+stato/ancora di generazioni diverse e rifiutato).
+
+| Metodo | Endpoint | Ruolo | Descrizione |
+| ------ | -------- | ----- | ----------- |
+| GET | `/api/backups` | admin | Elenco con esito verifica |
+| POST | `/api/backups` | admin (CSRF) | Creazione backup |
+| GET | `/api/backups/:id/verify` | admin | Verifica integrita |
+| POST | `/api/backups/:id/restore` | admin (CSRF) | Senza `confirm: true` -> 409 `requiresConfirmation`; con conferma -> snapshot automatico dello stato corrente, staging e riavvio controllato |
+
+Il restore non puo riattivare credenziali revocate: al riavvio le revoche
+sono l'UNIONE tra stato corrente e stato ripristinato, un kill switch attivo
+resta attivo (sia quello dei tool sia quello degli agenti), gli agenti
+revocati restano revocati, i comandi agente non terminali provenienti dal
+backup sono ANNULLATI (un backup non rimette in moto operazioni di una
+generazione precedente) e i backup manomessi al boot sono quarantenati senza
+essere applicati. Gli stati correnti non vengono sovrascritti in place: lo
+staging viene attivato solo dopo la verifica completa.
+
+## Log di processo (Fase 3.4)
+
+| Metodo | Endpoint | Ruolo | Descrizione |
+| ------ | -------- | ----- | ----------- |
+| GET | `/api/logs?since=&limit=` | viewer | Ring buffer stdout/stderr redatto, con paginazione `since`/`limit` (default 200, cap `LOG_MAX_LIMIT`) |
+
+Redazione preventiva PRIMA della conservazione: ADMIN_TOKEN, chiavi
+provider (`sk-`), token GitHub/AWS, JWT, chiavi private PEM, assegnamenti
+`password/secret/token=`, cookie di sessione, id di sessione mascherati.
+Buffer solo in memoria (default 1000 righe, `LOG_BUFFER_MAX`); righe oltre
+`LOG_MAX_LINE_LENGTH` troncate. NON e il flusso eventi: quelli restano su
+`/api/events` (SSE).
+
+## Agenti locali — lato server (Fase 3.5)
+
+Governance per l'agente Windows del Control Center (il servizio appartiene
+alla Fase 5): pairing con approvazione admin, identita Ed25519, ruolo
+separato, coda comandi con TTL 5 minuti, stati
+`pending -> delivered -> running -> executed | failed`, terminali
+`expired`/`cancelled` immutabili, firme con nonce e finestra timestamp
+(60 s), doppia allowlist con schema argomenti, kill switch persistente,
+audit. Consegn AT-MOST-ONCE per id: in caso di crash del server tra
+esecuzione e registrazione dell'esito il comando e perso (nessuna garanzia
+exactly-once dichiarata); l'agente registra gli id eseguiti e rifiuta un id
+gia eseguito; l'admin puo riemettere il comando con nuovo id.
+
+| Metodo | Endpoint | Autenticazione | Descrizione |
+| ------ | -------- | -------------- | ----------- |
+| POST | `/api/agent-link/pair-requests` | NESSUNA (bootstrap) | Richiesta di pairing: crea SOLO una richiesta pending (limitata: max 20 totali, 3 per IP) |
+| GET | `/api/agent-link/pair-requests` | admin | Elenco richieste pending + audit |
+| POST | `/api/agent-link/pair-requests/:id/approve` | admin | Approva -> `agentId` assegnato |
+| POST | `/api/agent-link/pair-requests/:id/deny` | admin | Rifiuta |
+| GET | `/api/agent-link/allowlist` | viewer | Operazioni ammesse con schema argomenti |
+| GET | `/api/agent-link/agents` | admin | Agenti collegati, kill switch, coda |
+| POST | `/api/agent-link/agents/:id/revoke` | admin | Revoca (persistente) |
+| POST | `/api/agent-link/kill-switch` | admin | `{attivo: true|false}` blocca TUTTI gli agenti locali |
+| POST | `/api/agent-link/commands` | admin | `{agentId, operazione, args, confirmationId?}`; operazioni critiche (server.stop, server.restart, backup.restore) senza `confirmationId` -> 409 `requiresConfirmation` con richiesta ToolPlus vincolata a identità+agente+operazione+argomenti; con `confirmationId` -> consumo atomico (riuso/alterazioni -> 403); saturazione -> 503. Il booleano `confirm: true` NON è più accettato |
+| GET | `/api/agent-link/commands` | admin | Elenco coda con filtri |
+| POST | `/api/agent-link/commands/:id/cancel` | admin | Annullamento (non terminale, non running) |
+| GET | `/api/agent-link/commands/poll` | firma Ed25519 | Consegna comandi pending |
+| POST | `/api/agent-link/commands/:id/state` | firma Ed25519 | `{stato: "running"}` |
+| POST | `/api/agent-link/commands/:id/result` | firma Ed25519 | `{ok, detail}` -> esito terminale |
+
+Richieste firmate: header `x-agent-id`, `x-agent-ts` (ms, stringa decimale
+pura, finestra 60 s), `x-agent-nonce` (8-64 caratteri alfanumerici,
+anti-replay), `x-agent-sign` (Ed25519 su `id\nts\nnonce\nsha256(corpo)`,
+sempre 64 byte); verifica fail-closed, rifiuti in audit. I nonce visti sono
+PERSISTITI con salvataggio sincrono dopo la verifica completa: un replay di
+una richiesta già accettata è bloccato ANCHE dopo un crash/riavvio del
+server (limite dichiarato: nessuna protezione da crash del sistema operativo
+o perdita di alimentazione prima del fsync). La coda comandi è pure
+persistita: dopo un riavvio gli stati e le scadenze ORIGINALI sono
+conservati (il TTL non è rinnovato), i terminali restano immutabili e un
+comando non terminale scaduto durante il fermo diventa `expired`.
+
+## Shutdown via stdin (Fase 3.6)
+
+Con `AGENT_STDIN=1` il server legge lo stdin: l'unica riga valida e
+`LONEWOLF_SHUTDOWN` -> arresto controllato (stessa procedura dei segnali,
+lock rilasciato, idempotente). Qualunque altra riga e ignorata; la chiusura
+della pipe NON arresta il server. Il canale NON e raggiungibile via HTTP
+(POST /api/shutdown -> 404). Motivazione: su Windows SIGINT non e
+consegnabile in modo affidabile a un processo figlio con pipe; stdin si.

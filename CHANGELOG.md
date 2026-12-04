@@ -1,5 +1,50 @@
 # Changelog
 
+## 2.8.1 — Fase 3.7: hardening post-revisione (persistenza coda, anti-replay, conferme ToolPlus)
+
+### Persistenza della coda agenti (3.7.1)
+- La coda comandi è ora realmente persistita (collector `localAgentQueue` + validator nel stateStore): dopo un crash/riavvio (anche SIGKILL) stati, argomenti, timestamp e scadenze ORIGINALI sono conservati; il riavvio NON rinnova il TTL di 5 minuti, i terminali restano immutabili, un comando non terminale già scaduto diventa `expired`, gli item corrotti sono scartati fail-closed. Il registro agenti (pairing) è ora realmente ripristinato al boot (prima un riavvio perdeva le approvazioni). Overlay di ripristino backup: i comandi non terminali provenienti da un backup sono ANNULLATI.
+
+### Anti-replay resistente ai riavvii (3.7.2)
+- La cache dei nonce è persistita (`agentNonces`) con salvataggio SINCRONO dopo la verifica completa: un replay di una richiesta già accettata è bloccato anche dopo crash/riavvio. Timestamp rigoroso (stringa decimale pura, niente `parseInt` permissivo), nonce 8-64 caratteri, firma Ed25519 sempre 64 byte, cache con cap 10000 ed eviction FIFO. Limite dichiarato: nessuna protezione da crash del sistema operativo o power loss prima del fsync.
+
+### Conferme ToolPlus per i comandi critici (3.7.3)
+- `POST /api/agent-link/commands`: le operazioni critiche non accettano più `confirm: true` dal client; usano la macchina a stati ToolPlus con conferma vincolata a identità + agente + operazione + argomenti esatti, consumo atomico monouso, riverifica di kill switch/revoca/allowlist al consumo (fallimento = 403 con approvazione NON consumata), saturazione -> 503. Campo `confirm` rimosso dagli argomenti di `backup.restore`.
+
+### Audit di sicurezza integrativo (3.7.4)
+- Overlay di ripristino esteso: un backup più vecchio non può riattivare agenti revocati, non può spegnere il kill switch AGENTI attivo e non può rimettere in moto comandi non terminali. Verificate senza modifiche: sessioni (mai persistite), CSRF, redazione log, shutdown stdin, revoche di chiavi.
+
+### Test
+- Nuova suite `tests/localAgentsPersistenza.test.js` (crash-restart SIGKILL per ogni transizione della coda, replay dopo riavvio, ripristino backup con overlay): 35 verifiche, in CI Ubuntu e Windows. Parte D di `tests/localAgents.test.js` estesa alle conferme ToolPlus. `package.json` 2.8.1; nessuna nuova dipendenza runtime.
+
+
+## 2.8.0 — Fase 3: backend per LONEWOLF ECOSYSTEM
+
+### Sessioni web (3.1)
+- Autenticazione browser senza token in localStorage: sessioni SOLO in memoria (ID CSPRNG 32 byte), cookie `lw_session` HttpOnly/SameSite=Strict/Path=/, Secure solo in modalità HTTPS remota configurata. TTL assoluto 12 h (`SESSION_TTL_MS`), inattività 30 min (`SESSION_IDLE_MS`), max 100 sessioni con eviction LRU (`SESSION_MAX`). Rotazione dell'ID a ogni login; revoca individuale e globale; invalidazione a catena alla revoca della chiave API; nessuna persistenza (riavvio = invalidazione globale); l'ID non compare mai in log, eventi o risposte.
+
+### CSRF (3.2)
+- Token autenticato vincolato alla sessione: HMAC-SHA256 con segreto casuale indipendente (solo memoria), confronto timing-safe, rotazione con la sessione, consegna una volta sola nel login (mai in cookie/localStorage). Obbligatorio su tutte le richieste mutative a cookie; header-auth esente; policy Origin/Referer esplicita (allowlist loopback + CORS, mai `*`). Test per token mancante/errato/scaduto/altra sessione e richieste cross-site.
+
+### Backup e ripristino (3.3)
+- Elenco, creazione e verifica in `<DATA_DIR>/backups` (`BACKUP_MAX`, default 50): identificativi generati dal server, scrittura atomica, verifica multi-livello con COERENZA DI GENERAZIONE tra stato e ancora (HMAC valido con generazioni diverse = rifiutato), path traversal rifiutato (anche dal security guard).
+- Restore con conferma umana esplicita (409 `requiresConfirmation`), snapshot automatico pre-ripristino, staging verificato e riavvio controllato (mai sovrascrittura in place). Overlay di sicurezza al boot: le revoche di chiavi sono l'UNIONE tra stato corrente e ripristinato (un restore non riattiva credenziali revocate), il kill switch attivo resta attivo, i backup manomessi al boot sono quarantenati senza applicazione.
+
+### Log di processo (3.4)
+- Ring buffer in memoria di stdout/stderr (`LOG_BUFFER_MAX`, default 1000; `LOG_MAX_LINE_LENGTH`, troncatura) installato prima di ogni output; redazione preventiva di ADMIN_TOKEN, `sk-`/`ghp_`/AKIA/JWT/PEM, assegnamenti password/secret/token, cookie e ID di sessione. Lettura autorizzata `GET /api/logs` (viewer) con paginazione `since`/`limit` (`LOG_MAX_LIMIT`). Separati dagli eventi SSE.
+
+### Agenti locali, lato server (3.5)
+- Nuovo dominio `src/localAgents` + `POST/GET /api/agent-link/*`: pairing con richiesta pending e approvazione admin (bootstrap senza autenticazione limitato a richieste inattive: max 20 totali, 3 per IP), identità Ed25519, ruolo separato, revoche persistenti, kill switch globale persistente, audit.
+- Coda comandi con TTL fisso 5 minuti, stati `pending -> delivered -> running -> executed | failed`, terminali `expired`/`cancelled` immutabili. Richieste agente firmate Ed25519 su `id\nts\nnonce\nsha256(corpo)` con finestra timestamp 60 s e cache nonce anti-replay. Doppia allowlist chiusa con schema argomenti validato server-side (nessun comando shell arbitrario); operazioni critiche richiedono `confirm: true` (409 `requiresConfirmation`). Consegna AT-MOST-ONCE documentata (nessuna garanzia exactly-once).
+
+### Shutdown via stdin (3.6)
+- Canale opt-in `AGENT_STDIN=1`: l'unica riga valida è `LONEWOLF_SHUTDOWN` (arresto controllato idempotente, lock rilasciato); righe sconosciute ignorate; pipe chiusa NON arresta il server; NON raggiungibile via HTTP. Motivazione: SIGINT non è consegnabile in modo affidabile a un processo figlio con pipe su Windows; stdin è nativo su entrambe le piattaforme. Test portabile `tests/stdinShutdown.test.js` in CI Ubuntu e Windows.
+
+### Infrastruttura
+- Nuovi file: `src/auth/session.js`, `src/auth/csrf.js`, `src/routes/auth.js`, `src/persist/backup.js`, `src/routes/backup.js`, `src/logs/processLog.js`, `src/routes/logs.js`, `src/localAgents/{allowlist,registry,queue,protocol}.js`, `src/routes/agentLink.js`; test `tests/{sessions,csrf,backup,logs,localAgents,stdinShutdown}.test.js` (tutte in CI Ubuntu + Windows dove compatibili).
+- `package.json` 2.8.0; nessuna nuova dipendenza runtime (crypto nativo per Ed25519/HMAC/CSPRNG).
+
+
 ## 2.7.4 — Fase 1-bis: stabilizzazione, sicurezza e compatibilità Windows
 
 ### Bind HTTP sicuro di default (config)

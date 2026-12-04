@@ -10,6 +10,11 @@ const aiRouter = require('./routes/ai');
 const toolsRouter = require('./routes/tools');
 const orchestratorRouter = require('./routes/orchestrator');
 const monitoringRouter = require('./routes/monitoring');
+const authRouter = require('./routes/auth');
+const backupRouter = require('./routes/backup');
+const logsRouter = require('./routes/logs');
+const agentLinkRouter = require('./routes/agentLink');
+const csrf = require('./auth/csrf');
 const config = require('./config');
 
 const app = express();
@@ -36,11 +41,25 @@ app.use(
 
 // Limite payload configurabile via MAX_PAYLOAD_BYTES (Fase 17): prima la
 // variabile era validata ma IGNORATA (limit cablato a '100kb').
-app.use(express.json({ limit: config.security.maxPayloadBytes }));
+// Il hook verify conserva il corpo raw: le firme Ed25519 degli agenti locali
+// (Fase 3.5) coprono il body esatto e non la sua ri-serializzazione.
+app.use(
+  express.json({
+    limit: config.security.maxPayloadBytes,
+    verify: (req, res, buf) => {
+      req.rawBodyChunks = [buf];
+    }
+  })
+);
 
 app.use(cors.middleware);
 app.use(security.guard);
 app.use(tracker.middleware);
+// PROTEZIONE CSRF (Fase 3.2): policy Origin/Referer su tutte le richieste
+// mutanti + token CSRF obbligatorio per quelle autenticate a cookie (le
+// richieste via header x-lonewolf-* sono esenti: un sito cross-site non puo'
+// forgiare header personalizzati senza preflight CORS approvato).
+app.use(csrf.middleware);
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -53,6 +72,10 @@ app.use('/api/ai', aiRouter);
 app.use('/api/tools', toolsRouter);
 app.use('/api/orchestrator', orchestratorRouter);
 app.use('/api/monitoring', monitoringRouter);
+app.use('/api/auth', authRouter);
+app.use('/api/backups', backupRouter);
+app.use('/api/logs', logsRouter);
+app.use('/api/agent-link', agentLinkRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

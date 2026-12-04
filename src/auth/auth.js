@@ -1,6 +1,7 @@
 const config = require('../config');
 const security = require('../security/security');
 const persist = require('../persist/stateStore');
+const webSessions = require('./session');
 const crypto = require('crypto');
 const { isValidIp } = require('../utils/netip');
 
@@ -124,6 +125,9 @@ function revokeKey(idOrRaw, opzioni) {
   keyUsage.delete(hash);
   keysVersion += 1;
   security.noteSystemEvent('auth_key_revocata', idDaHash(hash));
+  // INVALIDAZIONE DELLE SESSIONI WEB (Fase 3.1): la revoca di una chiave
+  // invalida immediatamente le sessioni web autenticate con quella chiave.
+  webSessions.revokeForKeyHash(hash);
   return { ok: true, id: idDaHash(hash) };
 }
 
@@ -146,6 +150,10 @@ function reloadKeys() {
   loadKeys(parsed);
   applicaChiaviCustom();
   keysVersion += 1;
+  // Fail-closed (Fase 3.1): le sessioni web legate a chiavi non piu' attive
+  // dopo il reload vengono invalidate (una chiave scomparsa dall'ambiente non
+  // mantiene vive le sue sessioni).
+  webSessions.revokeForInactiveKeys(new Set(keys.keys()));
   security.noteSystemEvent('auth_keys_reload', `attive: ${keys.size}`);
   return { ok: true, version: keysVersion, active: keys.size };
 }
@@ -198,6 +206,23 @@ function restore(data) {
   return true;
 }
 
+// LOGIN WEB (Fase 3.1): verifica di una credenziale "grezza" (chiave API o
+// ADMIN_TOKEN) per l'apertura di una sessione web. Restituisce ruolo + hash
+// della chiave (null per il token admin) oppure null. Il valore in chiaro non
+// viene mai loggato ne' conservato.
+function authenticateRaw(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const value = raw.trim();
+  const hash = hashKey(value);
+  if (revoked.has(hash)) return null;
+  const role = keys.get(hash);
+  if (role) return { role, keyHash: hash, via: 'api_key' };
+  if (config.adminToken && timingSafe(value, String(config.adminToken))) {
+    return { role: 'admin', keyHash: null, via: 'admin_token' };
+  }
+  return null;
+}
+
 function identityFromRequest(req) {
   const adminHeader = String(req.get(config.auth.adminHeader) || '');
   const adminValid = Boolean(config.adminToken) && timingSafe(adminHeader, String(config.adminToken));
@@ -221,6 +246,14 @@ function identityFromRequest(req) {
       keyUsage.set(hash, usage);
       return { role, via: 'api_key', id: `key-${hash.slice(0, 12)}` };
     }
+  }
+  // SESSIONE WEB (Fase 3.1): consultata SOLO in assenza di header di
+  // autenticazione (regola esplicita: l'autenticazione via header esclude
+  // quella via cookie). La sessione valida fornisce il ruolo fissato al
+  // momento del login; l'inattivita'/scadenza sono verificate in resolve().
+  const session = webSessions.fromRequest(req);
+  if (session) {
+    return { role: session.role, via: 'session', id: webSessions.maskedId(session.idHash) };
   }
   return { role: null, via: 'anonimo', id: null };
 }
@@ -309,6 +342,7 @@ persist.registerValidator('auth', (data) =>
 module.exports = {
   requireRole,
   identityFromRequest,
+  authenticateRaw,
   snapshot,
   isValidIp,
   ROLE_LEVELS,
