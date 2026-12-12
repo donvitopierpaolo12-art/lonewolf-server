@@ -5,11 +5,21 @@ const security = require('./src/security/security');
 const auth = require('./src/auth/auth');
 const agents = require('./src/agents');
 const persist = require('./src/persist/stateStore');
+const backup = require('./src/persist/backup');
 const sseClients = require('./src/sse/clients');
 const ai = require('./src/ai');
 const tools = require('./src/tools');
 const orchestrator = require('./src/agents/orchestrator');
 const monitoring = require('./src/monitoring/alerts');
+
+// LOG DI PROCESSO (Fase 3.4): il ring buffer stdout/stderr viene installato
+// PRIMA di qualunque output, cosi' anche l'avvio e gli eventuali errori di
+// lock restano consultabili via GET /api/logs (con redazione dei segreti).
+const processLog = require('./src/logs/processLog');
+processLog.install();
+const localAgentQueue = require('./src/localAgents/queue');
+const localAgentProtocol = require('./src/localAgents/protocol');
+const localAgentRegistry = require('./src/localAgents/registry');
 
 // SINGLE-INSTANCE (Fase 20): un solo processo per DATA_DIR. Il lock contiene il
 // pid del possessore: dopo un crash senza cleanup il lock stantio viene
@@ -26,7 +36,57 @@ if (lockIstanza.saltato) {
   security.noteSystemEvent('lock_istanza_saltato', lockIstanza.saltato);
 }
 
+// RIPRISTINO PIANIFICATO (Fase 3.3): se esiste un marker di ripristino
+// (staging di un backup autorizzato) viene verificato e applicato PRIMA del
+// load normale, con overlay di sicurezza: le revoche di chiavi sono UNIONE
+// tra stato corrente e stato ripristinato (un restore non puo' riattivare
+// credenziali revocate) e un kill switch attivo non viene disattivato
+// (neanche le sue revoche di permessi/agenti sono cancellate: unione).
+const ripristino = backup.applicaRipristinoSePianificato();
+
 const persisted = persist.load();
+if (ripristino && ripristino.finding) {
+  persisted.findings.push(ripristino.finding);
+}
+if (ripristino && ripristino.applied && persisted.data) {
+  const overlay = ripristino.overlay;
+  if (persisted.data.auth && Array.isArray(persisted.data.auth.revoked)) {
+    const revocheUnion = [...new Set([...(overlay.oldRevoked || []), ...persisted.data.auth.revoked])];
+    const aggiunte = revocheUnion.length - persisted.data.auth.revoked.length;
+    persisted.data.auth.revoked = revocheUnion;
+    if (aggiunte > 0) {
+      persisted.findings.push({
+        type: 'persist_incomplete',
+        detail: `overlay sicurezza ripristino: ${aggiunte} revoche di chiavi preservate dallo stato precedente (un restore non riattiva credenziali revocate)`
+      });
+    }
+  }
+  if (overlay.oldKillSwitch) {
+    if (!persisted.data.killSwitch || persisted.data.killSwitch.active !== true) {
+      persisted.data.killSwitch = overlay.oldKillSwitch;
+      persisted.findings.push({
+        type: 'persist_incomplete',
+        detail: 'overlay sicurezza ripristino: kill switch attivo PRESERVATO dallo stato precedente'
+      });
+    } else {
+      // Unione delle revoche di permessi/agenti del kill switch (mai meno
+      // restrittivi dello stato precedente).
+      persisted.data.killSwitch.revokedPermissions = [
+        ...new Set([
+          ...(overlay.oldKillSwitch.revokedPermissions || []),
+          ...(persisted.data.killSwitch.revokedPermissions || [])
+        ])
+      ];
+      persisted.data.killSwitch.revokedAgents = [
+        ...new Set([...(overlay.oldKillSwitch.revokedAgents || []), ...(persisted.data.killSwitch.revokedAgents || [])])
+      ];
+    }
+  }
+  persisted.findings.push({
+    type: 'persist_incomplete',
+    detail: `ripristino del backup ${ripristino.id} applicato al riavvio (verifica integrita' superata)`
+  });
+}
 if (persisted.data) {
   security.restore(persisted.data.security);
   metrics.restore(persisted.data.metrics);
@@ -36,6 +96,45 @@ if (persisted.data) {
   orchestrator.restore(persisted.data.orchestrator);
   monitoring.restore(persisted.data.alerts);
   if (persisted.data.auth) auth.restore(persisted.data.auth);
+  // REGISTRO AGENTI (Fase 3.7.1): senza questo restore un riavvio avrebbe
+  // perso ogni pairing approvato, rendendo inutilizzabili coda e protocollo.
+  localAgentRegistry.restore(persisted.data.localAgents);
+  // CODA AGENTI LOCALI (Fase 3.7.1): ripristino rigoroso con scadenze
+  // originali (il riavvio non rinnova i TTL) e stati terminali conservati.
+  localAgentQueue.restore(persisted.data.localAgentQueue);
+  // ANTI-REPLAY (Fase 3.7.2): i nonce visti sopravvivono al riavvio.
+  localAgentProtocol.restore(persisted.data.agentNonces);
+}
+if (ripristino && ripristino.applied) {
+  // OVERLAY DI SICUREZZA DEL RIPRISTINO SUGLI AGENTI LOCALI (Fase 3.7.4):
+  // (a) un agente revocato PRIMA del backup resta revocato anche dopo il
+  // ripristino di uno stato piu' vecchio che lo mostrava abilitato;
+  // (b) la coda comandi proveniente dal backup e' ANNULLATA (non terminale):
+  // un backup non puo' rimettere in moto operazioni di una generazione
+  // precedente.
+  const overlayAgente = localAgentRegistry.riapplicaRevocate(ripristino.overlay.oldAgentiRevocati || []).riapplicate;
+  if (overlayAgente > 0) {
+    persisted.findings.push({
+      type: 'persist_incomplete',
+      detail: `overlay sicurezza ripristino: ${overlayAgente} agenti locali con revoca PRESERVATA dallo stato precedente`
+    });
+  }
+  if (ripristino.overlay.oldAgenteKillSwitch === true && !localAgentRegistry.isKillSwitchAttivo()) {
+    // Il kill switch agenti era ATTIVO nello stato sostituito dal backup: un
+    // backup piu' vecchio non puo' spegnerlo (mai meno restrittivi).
+    localAgentRegistry.ripristinaKillSwitch(true);
+    persisted.findings.push({
+      type: 'persist_incomplete',
+      detail: 'overlay sicurezza ripristino: kill switch AGENTI attivo PRESERVATO dallo stato precedente'
+    });
+  }
+  const annullati = localAgentQueue.annullaPerRipristino(`backup ${ripristino.id}`);
+  if (annullati > 0) {
+    persisted.findings.push({
+      type: 'persist_incomplete',
+      detail: `overlay sicurezza ripristino: ${annullati} comandi agente non terminali ANNULLATI (provengono dal backup, non vengono rieseguiti)`
+    });
+  }
 }
 persisted.findings.forEach((finding) => security.noteSystemEvent(finding.type, finding.detail));
 
@@ -161,6 +260,46 @@ server.on('error', (err) => {
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// SHUTDOWN CONTROLLATO VIA STDIN (Fase 3.6, opt-in con AGENT_STDIN=1).
+// Motivazione Windows: SIGINT non e' consegnabile in modo affidabile a un
+// processo figlio con pipe su Windows; il canale stdin e' invece nativo e
+// robusto su entrambe le piattaforme. L'agente locale (Fase 5) che possiede
+// il processo scrive una riga sullo stdin.
+//
+// Sicurezza:
+// - il canale NON e' raggiungibile via HTTP: nessuna richiesta di rete puo'
+//   provocare lo shutdown (stdin richiede accesso locale al processo);
+// - attivo SOLO con AGENT_STDIN=1 esplicito a runtime (default: disattivo);
+// - una sola riga valida: 'LONEWOLF_SHUTDOWN'; qualunque altra riga e'
+//   ignorata (nessuna esecuzione arbitraria di comandi da stdin);
+// - l'idempotenza e' garantita dal flag shuttingDown: una seconda riga
+//   durante l'arresto percorre il ramo di uscita forzata gia' previsto per
+//   il secondo segnale, senza doppio rilascio del lock;
+// - la chiusura della pipe (padre/agent morto) NON arresta il server:
+//   un arresto implicito sarebbe un vettore di denial of service locale;
+//   l'agente usa esplicitamente LONEWOLF_SHUTDOWN quando appropriato.
+if (process.env.AGENT_STDIN === '1') {
+  const readline = require('readline');
+  const rlStdin = readline.createInterface({ input: process.stdin, terminal: false });
+  let stdinChiuso = false;
+  rlStdin.on('line', (riga) => {
+    if (stdinChiuso || shuttingDown) return;
+    const comando = String(riga).trim();
+    if (comando === 'LONEWOLF_SHUTDOWN') {
+      security.noteSystemEvent('shutdown_stdin', 'arresto controllato richiesto via stdin');
+      shutdown('stdin', { reason: 'richiesta di arresto via stdin (agente locale)' });
+    } else if (comando.length > 0) {
+      console.warn('[STDIN] riga non riconosciuta ignorata (comandi accettati: LONEWOLF_SHUTDOWN)');
+    }
+  });
+  rlStdin.on('close', () => {
+    stdinChiuso = true;
+    console.warn(
+      "[STDIN] pipe di stdin chiusa: il server resta attivo (l'arresto richiede LONEWOLF_SHUTDOWN esplicito)"
+    );
+  });
+}
 process.on('uncaughtException', (err) => {
   console.error(`[FATALE] uncaughtException: ${err && err.message ? err.message : err}`);
   shutdown('uncaughtException', { exitCode: 1, reason: 'eccezione non gestita' });

@@ -122,6 +122,18 @@ function parseHmacRequired(raw) {
   throw new Error(`PERSIST_HMAC_REQUIRED non valido: "${raw}" (valori ammessi: true, false)`);
 }
 
+// SESSION_SECURE (Fase 3.1): attributo Secure del cookie di sessione web.
+// In modalità locale (http://127.0.0.1) il cookie Secure NON viene inviato dal
+// browser su http: default false. Quando sarà configurata la modalità remota
+// HTTPS (Fase 8) andrà impostata a true. Valori ammessi: true, false.
+function parseSessionSecure(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return false;
+  const value = String(raw).trim().toLowerCase();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`SESSION_SECURE non valido: "${raw}" (valori ammessi: true, false)`);
+}
+
 function parseHmacMigrate(raw) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return null;
   const value = String(raw).trim().toLowerCase();
@@ -381,6 +393,46 @@ const config = {
     }),
     mutationMax: strictInt('MUTATION_MAX', process.env.MUTATION_MAX, { def: 30, min: 1, max: 1000 })
   },
+  // SESSIONI WEB (Fase 3.1): valori vincolanti decisi in Fase 2.1 (12h,
+  // 30min, 100 sessioni) come DEFAULT; overridabili via env entro range
+  // sicuri per test e Deployment speciali. Le sessioni sono SOLO IN MEMORIA:
+  // nessun flag di persistenza esiste per scelta di sicurezza.
+  session: {
+    cookieName: 'lw_session',
+    // TTL assoluto dalla creazione (default 12 ore).
+    ttlMs: strictInt('SESSION_TTL_MS', process.env.SESSION_TTL_MS, {
+      def: 12 * 60 * 60 * 1000,
+      min: 1000,
+      max: 86400000
+    }),
+    // TTL di inattività: sessioni senza richieste autenticate oltre questa
+    // finestra vengono invalidate al primo uso (default 30 minuti).
+    idleTtlMs: strictInt('SESSION_IDLE_MS', process.env.SESSION_IDLE_MS, {
+      def: 30 * 60 * 1000,
+      min: 1000,
+      max: 86400000
+    }),
+    // Numero massimo di sessioni contemporanee: alla creazione oltre il
+    // limite viene rimossa la sessione meno recentemente utilizzata.
+    maxSessions: strictInt('SESSION_MAX', process.env.SESSION_MAX, { def: 100, min: 1, max: 10000 }),
+    // Cookie Secure solo in modalità remota HTTPS (vedi parseSessionSecure).
+    secure: parseSessionSecure(process.env.SESSION_SECURE)
+  },
+  // LOG DI PROCESSO (Fase 3.4): ring buffer in memoria di stdout/stderr con
+  // redazione preventiva di segreti. Separati dagli eventi SSE (eventBus):
+  // sono la registrazione diagnostica del processo, non il flusso eventi.
+  logs: {
+    // Capacita' massima del ring buffer (righe conservate).
+    bufferMax: strictInt('LOG_BUFFER_MAX', process.env.LOG_BUFFER_MAX, { def: 1000, min: 100, max: 100000 }),
+    // Lunghezza massima di una riga conservata (oltre: troncatura).
+    maxLineLength: strictInt('LOG_MAX_LINE_LENGTH', process.env.LOG_MAX_LINE_LENGTH, {
+      def: 2000,
+      min: 100,
+      max: 100000
+    }),
+    // Limite massimo della paginazione GET /api/logs.
+    maxLimit: strictInt('LOG_MAX_LIMIT', process.env.LOG_MAX_LIMIT, { def: 500, min: 1, max: 5000 })
+  },
   ai: {
     // AI_PROVIDERS: JSON array [{name,type,baseUrl,model,apiKeyEnv,timeoutMs,maxRetries,costPer1kInput,costPer1kOutput}]
     // Validata RIGOROSAMENTE (Fase 17.1): configurazione non valida -> fail-fast all'avvio.
@@ -495,7 +547,10 @@ const config = {
     // Migrazione esplicita dei dati legacy (solo checksum, senza HMAC): senza
     // questo flag un file senza HMAC non viene accettato quando una chiave e'
     // configurata (nessun downgrade automatico, nessuna accettazione silenziosa).
-    hmacMigrate: parseHmacMigrate(process.env.PERSIST_HMAC_MIGRATE)
+    hmacMigrate: parseHmacMigrate(process.env.PERSIST_HMAC_MIGRATE),
+    // BACKUP (Fase 3.3): numero massimo di file di backup conservati in
+    // <DATA_DIR>/backups (oltre il cap viene rimosso il piu' vecchio).
+    backupMax: strictInt('BACKUP_MAX', process.env.BACKUP_MAX, { def: 50, min: 1, max: 1000 })
   }
 };
 

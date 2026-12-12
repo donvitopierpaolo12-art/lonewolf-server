@@ -89,6 +89,13 @@ jobs:
           node tests/taskPlanner.test.js
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
+          node tests/sessions.test.js
+          node tests/csrf.test.js
+          node tests/backup.test.js
+          node tests/logs.test.js
+          node tests/localAgents.test.js
+          node tests/localAgentsPersistenza.test.js
+          node tests/stdinShutdown.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
       # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).
@@ -113,6 +120,13 @@ jobs:
           node tests/taskPlanner.test.js
           node tests/planRunner.test.js
           node tests/intelligence_chain.test.js
+          node tests/sessions.test.js
+          node tests/csrf.test.js
+          node tests/backup.test.js
+          node tests/logs.test.js
+          node tests/localAgents.test.js
+          node tests/localAgentsPersistenza.test.js
+          node tests/stdinShutdown.test.js
 
       - name: Test integrazione (server dedicato)
         env:
