@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="LONEWOLF SERVER — il backend centrale dell'ecosistema: stato live, architettura, API e sicurezza." />
+  <title>Server — LONEWOLF</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html" aria-label="LONEWOLF — Home">
+        <svg aria-hidden="true" viewBox="0 0 64 64"><use href="assets/wolf-mark.svg#wolf"></use></svg>
+        LONEWOLF
+      </a>
+      <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav-menu" aria-label="Apri il menu">
+        <span></span><span></span><span></span>
+      </button>
+      <nav aria-label="Navigazione principale">
+        <ul class="nav-links" id="nav-menu">
+          <li><a href="index.html">Home</a></li>
+          <li><a href="index.html#ecosystem">Ecosystem</a></li>
+          <li><a href="server.html" class="active">Server</a></li>
+          <li><a href="osint.html">OSINT</a></li>
+          <li><a href="gaming.html">Gaming</a></li>
+          <li><a href="account.html">Account</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <span class="hero-eyebrow"><span class="dot" id="server-dot" aria-hidden="true"></span><span id="server-eyebrow">Stato del backend</span></span>
+        <h1>LONEWOLF SERVER</h1>
+        <p class="payoff">Il nucleo centrale dell'ecosistema</p>
+        <p class="lead">
+          Piattaforma AI modulare, multi-agente, sicura e monitorabile: orchestratore con
+          agenti specialisti, AI Core con provider reali, ToolPlus con conferme umane e
+          kill switch, persistenza autenticata con HMAC. I dati qui sotto arrivano
+          direttamente dalle API pubbliche del server, senza credenziali.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="/">Apri la console di controllo</a>
+          <a class="btn btn-ghost" href="https://github.com/donvitopierpaolo12-art/lonewolf-server">Repository ufficiale</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="kicker">Stato in tempo reale</span>
+          <h2>Monitoraggio pubblico</h2>
+          <p>Lettura ogni 30 secondi dagli endpoint pubblici <code>/api/status</code>, <code>/api/metrics</code> e <code>/api/monitoring</code>. Nessuna autenticazione richiesta: sono endpoint di sola lettura.</p>
+        </div>
+        <div class="status-panel reveal" data-live="server">
+          <div class="status-item">
+            <p class="label">Stato</p>
+            <p class="value" data-field="status">--</p>
+          </div>
+          <div class="status-item">
+            <p class="label">Uptime</p>
+            <p class="value" data-field="uptime">--</p>
+          </div>
+          <div class="status-item">
+            <p class="label">Richieste HTTP</p>
+            <p class="value" data-field="requests">--</p>
+          </div>
+          <div class="status-item">
+            <p class="label">Agenti attivi</p>
+            <p class="value" data-field="agents">--</p>
+          </div>
+        </div>
+        <div class="grid-2 reveal" id="server-details">
+          <div class="status-item">
+            <p class="label">Client SSE connessi</p>
+            <p class="value" data-field="sse">--</p>
+          </div>
+          <div class="status-item">
+            <p class="label">Alert attivi</p>
+            <p class="value" data-field="alerts">--</p>
+          </div>
+        </div>
+        <p class="reveal" id="server-error" hidden></p>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="kicker">Architettura</span>
+          <h2>Cosa contiene il Server</h2>
+        </div>
+        <div class="grid-3">
+          <article class="card reveal">
+            <h3>AI CORE</h3>
+            <p>Reasoning engine con provider reali (nessuna simulazione), memoria controllata, guardrail anti prompt-injection. Modalità deterministica dichiarata quando nessun provider è configurato.</p>
+          </article>
+          <article class="card reveal">
+            <h3>ORCHESTRATOR</h3>
+            <p>Quattro agenti specialisti (ANALYST, DEVELOPER, RESEARCHER, PLANNER) con protocollo whitelistato, timeout, retry, anti-cicli e cross-review indipendente.</p>
+          </article>
+          <article class="card reveal">
+            <h3>TOOLPLUS</h3>
+            <p>Registry di tool con schemi e permessi, esecuzione con timeout, conferma umana per le operazioni ad alto rischio, kill switch globale persistente.</p>
+          </article>
+          <article class="card reveal">
+            <h3>SICUREZZA</h3>
+            <p>RBAC a tre ruoli (viewer, operator, admin) con API key solo in hash, rate limiting, blocchi IP IPv4/IPv6, timing-safe compare, fail-closed.</p>
+          </article>
+          <article class="card reveal">
+            <h3>PERSISTENZA</h3>
+            <p>Stato su file autenticato con HMAC-SHA256 (chiave esterna, mai loggata), rotazione chiavi, single-instance lock con recovery automatico.</p>
+          </article>
+          <article class="card reveal">
+            <h3>MONITORAGGIO</h3>
+            <p>Metriche reali, alert engine con deduplica, export Prometheus e flusso eventi SSE per la console di controllo.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="kicker">API</span>
+          <h2>Endpoint principali</h2>
+          <p>Reference completa in <code>API.md</code> nel repository. Mutazioni riservate ai ruoli operator/admin; il sito usa solo letture pubbliche.</p>
+        </div>
+        <div class="grid-2 reveal">
+          <ul class="tech-list">
+            <li><span>GET /api/status</span><span>Stato e uptime (pubblico)</span></li>
+            <li><span>GET /api/metrics</span><span>Metriche reali (pubblico)</span></li>
+            <li><span>GET /api/monitoring</span><span>Vista aggregata (pubblico)</span></li>
+            <li><span>GET /api/events</span><span>Flusso SSE (pubblico)</span></li>
+          </ul>
+          <ul class="tech-list">
+            <li><span>POST /api/ai/reason</span><span>Reasoning AI (operator)</span></li>
+            <li><span>POST /api/orchestrator/task</span><span>Task multi-agente (operator)</span></li>
+            <li><span>GET /api/tools</span><span>Registry ToolPlus (pubblico)</span></li>
+            <li><span>POST /api/tools/kill-switch</span><span>Kill switch (admin)</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="index.html">
+            <svg aria-hidden="true" viewBox="0 0 64 64"><use href="assets/wolf-mark.svg#wolf"></use></svg>
+            LONEWOLF
+          </a>
+          <p class="tagline">One Ecosystem. Infinite Possibilities.</p>
+        </div>
+        <div>
+          <h4>Ecosystem</h4>
+          <ul>
+            <li><a href="server.html">Server</a></li>
+            <li><a href="osint.html">OSINT</a></li>
+            <li><a href="gaming.html">Gaming</a></li>
+            <li><a href="account.html">Account</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Navigazione</h4>
+          <ul>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="/">Console di controllo</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Progetto</h4>
+          <ul>
+            <li><a href="https://github.com/donvitopierpaolo12-art/lonewolf-server">Repository ufficiale</a></li>
+            <li><a href="/api/status">API: stato server</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span id="year">2025</span> LONEWOLF. Tutti i diritti riservati.</span>
+        <span>v1.0 — WHITE</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="js/main.js"></script>
+  <script src="js/server.js"></script>
+</body>
+</html>

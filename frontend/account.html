@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="LONEWOLF ACCOUNT — area account dell'ecosistema. Le API di autenticazione non sono ancora disponibili." />
+  <title>Account — LONEWOLF</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html" aria-label="LONEWOLF — Home">
+        <svg aria-hidden="true" viewBox="0 0 64 64"><use href="assets/wolf-mark.svg#wolf"></use></svg>
+        LONEWOLF
+      </a>
+      <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav-menu" aria-label="Apri il menu">
+        <span></span><span></span><span></span>
+      </button>
+      <nav aria-label="Navigazione principale">
+        <ul class="nav-links" id="nav-menu">
+          <li><a href="index.html">Home</a></li>
+          <li><a href="index.html#ecosystem">Ecosystem</a></li>
+          <li><a href="server.html">Server</a></li>
+          <li><a href="osint.html">OSINT</a></li>
+          <li><a href="gaming.html">Gaming</a></li>
+          <li><a href="account.html" class="active">Account</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <span class="hero-eyebrow"><span class="badge badge-soon">API non ancora disponibili</span></span>
+        <h1>LONEWOLF ACCOUNT</h1>
+        <p class="payoff">Gestione di account e sessioni</p>
+        <p class="lead">
+          L'area account dell'ecosistema è predisposta nell'interfaccia, ma LONEWOLF SERVER
+          non espone ancora endpoint di registrazione, login o sessione. I moduli qui sotto
+          sono volutamente disabilitati: nessuna credenziale viene inviata, salvata o simulata.
+        </p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="notice reveal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          <p>
+            <strong>Perché i form sono disabilitati.</strong> Nel backend esistono oggi solo meccanismi
+            di autenticazione machine-to-machine (header <code>x-lonewolf-key</code> per i ruoli
+            viewer/operator/admin e header <code>x-lonewolf-admin</code> per il token amministratore),
+            documentati in <code>API.md</code>. Sono credenziali server-side: non devono mai transitare
+            in un sito pubblico. Questa pagina non chiama alcun endpoint.
+          </p>
+        </div>
+
+        <div class="grid-2" id="account-panels">
+          <div class="card form-card reveal">
+            <h3>ACCESSO</h3>
+            <p>Area riservata agli account dell'ecosistema. Verrà abilitata quando il backend implementerà un endpoint di autenticazione dedicato agli utenti.</p>
+            <form class="form-grid" aria-disabled="true">
+              <div class="field">
+                <label for="login-email">Email</label>
+                <input type="email" id="login-email" name="email" autocomplete="off" disabled />
+              </div>
+              <div class="field">
+                <label for="login-password">Password</label>
+                <input type="password" id="login-password" name="password" autocomplete="off" disabled />
+              </div>
+              <button type="submit" class="btn btn-primary" disabled>Accedi</button>
+            </form>
+            <span class="badge badge-soon">In attesa delle API</span>
+          </div>
+
+          <div class="card form-card reveal">
+            <h3>REGISTRAZIONE</h3>
+            <p>Creazione di un nuovo account dell'ecosistema. Verrà abilitata solo con un endpoint di registrazione reale e verificato sul backend.</p>
+            <form class="form-grid" aria-disabled="true">
+              <div class="field">
+                <label for="register-email">Email</label>
+                <input type="email" id="register-email" name="email" autocomplete="off" disabled />
+              </div>
+              <div class="field">
+                <label for="register-password">Password</label>
+                <input type="password" id="register-password" name="password" autocomplete="off" disabled />
+              </div>
+              <button type="submit" class="btn btn-primary" disabled>Crea account</button>
+            </form>
+            <span class="badge badge-soon">In attesa delle API</span>
+          </div>
+        </div>
+
+        <div class="section-head reveal" id="api-requirements">
+          <span class="kicker">Requisiti tecnici</span>
+          <h2>Cosa serve nel backend per attivare questa area</h2>
+        </div>
+        <div class="grid-2 reveal">
+          <ul class="tech-list">
+            <li><span>POST endpoint di registrazione</span><span>Validazione input, hashing password (argon2/bcrypt), nessun segreto lato client</span></li>
+            <li><span>POST endpoint di login</span><span>Verifica credenziali, emissione sessione o token con scadenza</span></li>
+          </ul>
+          <ul class="tech-list">
+            <li><span>Gestione sessioni</span><span>Cookie HttpOnly, Secure, SameSite; revoca e scadenza lato server</span></li>
+            <li><span>Integrazione RBAC</span><span>Mapping ruolo account → viewer/operator sulle API esistenti</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="index.html">
+            <svg aria-hidden="true" viewBox="0 0 64 64"><use href="assets/wolf-mark.svg#wolf"></use></svg>
+            LONEWOLF
+          </a>
+          <p class="tagline">One Ecosystem. Infinite Possibilities.</p>
+        </div>
+        <div>
+          <h4>Ecosystem</h4>
+          <ul>
+            <li><a href="server.html">Server</a></li>
+            <li><a href="osint.html">OSINT</a></li>
+            <li><a href="gaming.html">Gaming</a></li>
+            <li><a href="account.html">Account</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Navigazione</h4>
+          <ul>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="/">Console di controllo</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Progetto</h4>
+          <ul>
+            <li><a href="https://github.com/donvitopierpaolo12-art/lonewolf-server">Repository ufficiale</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span id="year">2025</span> LONEWOLF. Tutti i diritti riservati.</span>
+        <span>v1.0 — WHITE</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>
