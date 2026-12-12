@@ -20,6 +20,9 @@ npm install
 npm start          # http://localhost:3000
 ```
 
+LONEWOLF WEBSITE (sito ufficiale dell'ecosistema) è servito dalla stessa app su
+`/website`: http://localhost:3000/website/ — guida in [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+
 Node.js 20 o superiore. SINGLE-INSTANCE: un solo processo per `DATA_DIR`
 (lock `server.lock` con pid; dopo un crash il lock stantio viene reclamato
 automaticamente, quindi i riavvii non restano mai bloccati).

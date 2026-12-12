@@ -3,7 +3,7 @@ const globals = require('globals');
 
 module.exports = [
   {
-    ignores: ['public/**', 'node_modules/**', 'data/**', 'coverage/**']
+    ignores: ['public/**', 'frontend/**', 'node_modules/**', 'data/**', 'coverage/**']
   },
   js.configs.recommended,
   {

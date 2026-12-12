@@ -42,6 +42,12 @@ app.use(cors.middleware);
 app.use(security.guard);
 app.use(tracker.middleware);
 
+// LONEWOLF WEBSITE (Ecosystem v1.0): sito statico same-origin servito dalla
+// stessa app Express, senza CORS e senza un secondo processo. La dashboard
+// resta su "/" e i suoi asset su "/css" e "/js" (test di integrazione): il
+// sito vive interamente sotto "/website".
+app.use('/website', express.static(path.join(__dirname, '..', 'frontend')));
+
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 app.get('/', (req, res) => {
