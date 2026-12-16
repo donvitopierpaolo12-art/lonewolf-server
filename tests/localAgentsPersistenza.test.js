@@ -47,6 +47,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // positivi e falsi fail, con dati di una DATA_DIR precedente).
 const figli = new Set();
 
+// DIAGNOSTICA PER-PROCESSO (P1): stderr catturato con buffer limitato e
+// metadati (pid, porta, avvio, esito). Esposizione SOLO in caso di fallimento
+// dell'attesa online: nessun output nel percorso di successo.
+const STDERR_DIAG_MAX = 8192;
+const diag = new Map();
+
 async function portaLibera(port) {
   return new Promise((resolve) => {
     const s = net.connect(port, '127.0.0.1');
@@ -185,21 +191,64 @@ async function avvia({ port, dataDir, agentStdin = false }) {
     },
     stdio: ['pipe', 'ignore', 'pipe']
   });
-  child.stderr.on('data', () => {});
+  diag.set(child, { pid: child.pid, port, startedAt: Date.now(), stderr: '' });
+  child.stderr.on('data', (chunk) => {
+    const d = diag.get(child);
+    if (!d) return;
+    d.stderr = (d.stderr || '') + chunk.toString('utf8');
+    if (d.stderr.length > STDERR_DIAG_MAX) {
+      d.stderr = d.stderr.slice(d.stderr.length - STDERR_DIAG_MAX);
+    }
+  });
+  child.on('error', (err) => {
+    const d = diag.get(child);
+    if (d) d.spawnError = err && err.message ? err.message : String(err);
+  });
   figli.add(child);
-  child.on('exit', () => figli.delete(child));
+  child.on('exit', (code, signal) => {
+    const d = diag.get(child);
+    if (d) {
+      d.exitCode = code;
+      d.exitSignal = signal;
+    }
+    figli.delete(child);
+  });
   return child;
 }
 
-async function attendiOnline(port) {
+async function attendiOnline(port, child) {
+  const inizio = Date.now();
+  let ultimoErrore = null;
   for (let i = 0; i < 100; i += 1) {
     try {
       const res = await request(port, 'GET', '/api/status');
       if (res.status === 200) return true;
+      ultimoErrore = `HTTP ${res.status}`;
     } catch (err) {
-      /* non pronto */
+      ultimoErrore = err && err.message ? err.message : String(err);
     }
     await sleep(100);
+  }
+  const attesi = Date.now() - inizio;
+  console.log(
+    `  DIAG  attesa online fallita sulla porta ${port}: tentativi=100, attesi=${attesi}ms, ultimo errore=${ultimoErrore || 'nessuno'}`
+  );
+  const d = child ? diag.get(child) : null;
+  if (d) {
+    const vivo = child.exitCode === null && child.signalCode === null;
+    const stato = vivo
+      ? 'attivo (nessuna uscita registrata)'
+      : `terminato (exit=${d.exitCode}, signal=${d.exitSignal || child.signalCode || 'n/d'})`;
+    console.log(
+      `  DIAG  processo: pid=${d.pid}, porta=${d.port}, avviato da ${Date.now() - d.startedAt}ms, stato=${stato}${d.spawnError ? `, errore spawn=${d.spawnError}` : ''}`
+    );
+    if (d.stderr) {
+      console.log(`  DIAG  stderr (ultimi ${d.stderr.length} byte, max ${STDERR_DIAG_MAX}):\n${d.stderr}`);
+    } else {
+      console.log('  DIAG  stderr: nessun output catturato');
+    }
+  } else {
+    console.log('  DIAG  nessuna informazione di processo disponibile per questa porta');
   }
   return false;
 }
@@ -276,7 +325,7 @@ async function parteAB() {
   console.log('\n--- A/B: CRASH-RESTART DELLA CODA + ANTI-REPLAY ---');
   const dir = dataDirUnico('persist');
   const serverA = await avvia({ port: PORTA, dataDir: dir });
-  check('A0 server A online', await attendiOnline(PORTA));
+  check('A0 server A online', await attendiOnline(PORTA, serverA));
 
   const agente = await PairEApprova(PORTA, 'agente-persistenza');
 
@@ -381,7 +430,7 @@ async function parteAB() {
 
   // RIAVVIO sullo stesso DATA_DIR.
   const serverB = await avvia({ port: PORTA, dataDir: dir });
-  check('A3 server B online sullo stesso DATA_DIR', await attendiOnline(PORTA));
+  check('A3 server B online sullo stesso DATA_DIR', await attendiOnline(PORTA, serverB));
 
   const dopo = JSON.parse((await request(PORTA, 'GET', '/api/agent-link/commands', { headers: ADMIN })).body);
   const perId = Object.fromEntries(dopo.comandi.map((c) => [c.id, c]));
@@ -446,7 +495,7 @@ async function parteC() {
   console.log('\n--- C: RIPRISTINO BACKUP (overlay agenti + coda) ---');
   const dir = dataDirUnico('overlay');
   const serverA = await avvia({ port: PORTA, dataDir: dir });
-  check('C0 server A online', await attendiOnline(PORTA));
+  check('C0 server A online', await attendiOnline(PORTA, serverA));
 
   const agenteX = await PairEApprova(PORTA, 'agente-overlay');
 
@@ -498,7 +547,7 @@ async function parteC() {
   await sleep(800);
   await fermaServer(serverA);
   const serverB = await avvia({ port: PORTA, dataDir: dir });
-  check('C6 server B online dopo il ripristino', await attendiOnline(PORTA));
+  check('C6 server B online dopo il ripristino', await attendiOnline(PORTA, serverB));
 
   const agenti = JSON.parse((await request(PORTA, 'GET', '/api/agent-link/agents', { headers: ADMIN })).body);
   const entryX = agenti.agenti.find((a) => a.id === agenteX.agentId);
