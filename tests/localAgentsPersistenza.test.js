@@ -47,11 +47,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // positivi e falsi fail, con dati di una DATA_DIR precedente).
 const figli = new Set();
 
-// DIAGNOSTICA PER-PROCESSO (P1): stderr catturato con buffer limitato e
-// metadati (pid, porta, avvio, esito). Esposizione SOLO in caso di fallimento
-// dell'attesa online: nessun output nel percorso di successo.
+// DIAGNOSTICA PER-PROCESSO (P1): stderr catturato come buffer grezzo con
+// limite in BYTE UTF-8 e metadati (pid, porta, avvio, esito). Esposizione
+// SOLO in caso di fallimento dell'attesa online: nessun output nel percorso
+// di successo.
 const STDERR_DIAG_MAX = 8192;
 const diag = new Map();
+
+function processoVivo(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
 
 async function portaLibera(port) {
   return new Promise((resolve) => {
@@ -191,13 +202,13 @@ async function avvia({ port, dataDir, agentStdin = false }) {
     },
     stdio: ['pipe', 'ignore', 'pipe']
   });
-  diag.set(child, { pid: child.pid, port, startedAt: Date.now(), stderr: '' });
+  diag.set(child, { pid: child.pid, port, startedAt: Date.now(), stderrBuf: Buffer.alloc(0) });
   child.stderr.on('data', (chunk) => {
     const d = diag.get(child);
     if (!d) return;
-    d.stderr = (d.stderr || '') + chunk.toString('utf8');
-    if (d.stderr.length > STDERR_DIAG_MAX) {
-      d.stderr = d.stderr.slice(d.stderr.length - STDERR_DIAG_MAX);
+    d.stderrBuf = Buffer.concat([d.stderrBuf, chunk]);
+    if (d.stderrBuf.length > STDERR_DIAG_MAX) {
+      d.stderrBuf = d.stderrBuf.subarray(d.stderrBuf.length - STDERR_DIAG_MAX);
     }
   });
   child.on('error', (err) => {
@@ -235,15 +246,27 @@ async function attendiOnline(port, child) {
   );
   const d = child ? diag.get(child) : null;
   if (d) {
-    const vivo = child.exitCode === null && child.signalCode === null;
-    const stato = vivo
-      ? 'attivo (nessuna uscita registrata)'
-      : `terminato (exit=${d.exitCode}, signal=${d.exitSignal || child.signalCode || 'n/d'})`;
+    let stato;
+    if (d.spawnError) {
+      stato = `mai avviato (errore spawn: ${d.spawnError})`;
+    } else if (
+      d.exitCode !== undefined ||
+      d.exitSignal !== undefined ||
+      child.exitCode !== null ||
+      child.signalCode !== null
+    ) {
+      stato = `terminato (exit=${d.exitCode ?? child.exitCode}, signal=${d.exitSignal || child.signalCode || 'n/d'})`;
+    } else if (processoVivo(d.pid)) {
+      stato = 'attivo (confermato via segnale 0)';
+    } else {
+      stato = 'non attivo: nessuna uscita registrata e nessuna risposta ai segnali';
+    }
     console.log(
-      `  DIAG  processo: pid=${d.pid}, porta=${d.port}, avviato da ${Date.now() - d.startedAt}ms, stato=${stato}${d.spawnError ? `, errore spawn=${d.spawnError}` : ''}`
+      `  DIAG  processo: pid=${d.pid}, porta=${d.port}, avviato da ${Date.now() - d.startedAt}ms, stato=${stato}`
     );
-    if (d.stderr) {
-      console.log(`  DIAG  stderr (ultimi ${d.stderr.length} byte, max ${STDERR_DIAG_MAX}):\n${d.stderr}`);
+    if (d.stderrBuf.length > 0) {
+      const testo = d.stderrBuf.toString('utf8');
+      console.log(`  DIAG  stderr (ultimi ${d.stderrBuf.length} byte, max ${STDERR_DIAG_MAX}):\n${testo}`);
     } else {
       console.log('  DIAG  stderr: nessun output catturato');
     }
