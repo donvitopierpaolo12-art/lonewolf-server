@@ -63,6 +63,11 @@ Status legend:
 **TO-INTEGRATE** = endpoint exists, gateway wiring required.
 **PROPOSED** = does not exist upstream; must not be implemented without new authorization.
 
+Scope note: `osint.read` / `osint.collect` are granted only to analyst- and admin-level
+identities. Viewer identities receive **no** OSINT scopes: every upstream data read is
+gated by `require_roles(admin, analyst)` (`AnalystUser`), so the gateway must reject
+viewer requests with `403` before any upstream call.
+
 ### 4.1 Health and catalog
 
 | Gateway route | Method | Upstream (prefix `/api/v1`) | Status | Scope | Notes |
@@ -97,10 +102,22 @@ exposes the connector flow instead:
 
 | Gateway route | Method | Upstream | Status | Scope | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `/api/osint/investigations/{id}/collections` (connector `google-search`) | POST | same as §4.3 POST | EXISTING / TO-INTEGRATE | `osint.collect` | capability `search.web`; input `{query (1..512), start≥1, num 1..10}`. Requires `LONEWOLF_GOOGLE_API_KEY` + `LONEWOLF_GOOGLE_CSE_ID`, else upstream returns `409 CONFIGURATION_REQUIRED`. Never fabricates results. |
+| `/api/osint/investigations/{id}/collections` (connector `google-search`) | POST | same as §4.3 POST | EXISTING / TO-INTEGRATE | `osint.collect` | capability `search.web`; input `{query (1..512), start≥1, num 1..10}`. Without `LONEWOLF_GOOGLE_API_KEY` + `LONEWOLF_GOOGLE_CSE_ID` the POST still returns **201**; the connector runs later in the ARQ worker and raises `ConnectorError` with `error_kind=BLOCKED` (`backend/app/osint/google.py`), visible asynchronously in the collection/job status. Never fabricates results. |
 | `/api/osint/investigations/{id}/collections` (connector `github-public`) | POST | same as §4.3 POST | EXISTING / TO-INTEGRATE | `osint.collect` | capabilities `user.profile`, `user.repos`, `repo.commits`; input `{login, repo (owner/name), page≥1, per_page 1..100}`. Official api.github.com, optional read-only PAT. |
-| `/api/osint/jobs/{jid}` | GET | `/jobs`, `/jobs/stats` | EXISTING / TO-INTEGRATE | `osint.read` | Job progress/results for collections. |
-| `/api/osint/jobs/{jid}/replay` | POST | `/jobs/{job_id}/replay` | EXISTING / TO-INTEGRATE | `osint.collect` | Mutation → JTI anti-replay applies. |
+The entire upstream jobs router is **admin-only** (`AdminUser` = `require_roles(admin)`,
+verified in `backend/app/api/v1/jobs.py: list_jobs, job_stats, replay_job`). It is **not**
+exposed to operator or viewer through the gateway, and no alternative job endpoints exist
+or are proposed. Operators follow collection progress through the analyst-gated
+`GET .../collections` (status, `error_kind`) and `GET .../collections/{cid}/evidence`.
+
+| Gateway route | Method | Upstream | Status | Scope | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `/api/osint/jobs` | GET | `/jobs` (paginated) | EXISTING / TO-INTEGRATE | admin identity only | Upstream `AdminUser`-gated. |
+| `/api/osint/jobs/stats` | GET | `/jobs/stats` | EXISTING / TO-INTEGRATE | admin identity only | Upstream `AdminUser`-gated. |
+| `/api/osint/jobs/{jid}/replay` | POST | `/jobs/{job_id}/replay` | EXISTING / TO-INTEGRATE | admin identity only | Upstream `AdminUser`-gated. Mutation → JTI anti-replay applies. |
+
+There is **no** `GET /jobs/{id}` upstream; a single-job detail gateway route is therefore
+not defined in this contract.
 
 ### 4.5 Assistant
 
@@ -146,9 +163,9 @@ exposes the connector flow instead:
 | --- | --- | --- |
 | Malformed gateway request / unknown route param | 400 | `INVALID_INPUT` |
 | Caller not authenticated to SERVER | 401 | `UNAUTHENTICATED` |
-| Caller role/scope insufficient | 403 | `FORBIDDEN` |
+| Caller role/scope insufficient — including viewer identities, which receive **no OSINT scopes** (upstream data reads are gated by `require_roles(admin, analyst)`) | 403 | `FORBIDDEN` |
 | Not found **or** cross-ownership access | 404 | `NOT_FOUND` |
-| Connector credentials missing | 409 | `CONFIGURATION_REQUIRED` |
+| Connector credentials missing | 201 accepted; failure surfaces **asynchronously** as collection/job `error_kind=BLOCKED` (upstream `ErrorKind` has no synchronous configuration error). Translating this into a frontend *configuration-required state* is **gateway responsibility**, not an upstream HTTP response. | `BLOCKED` (async) |
 | State conflict (duplicate, stale) | 409 | `CONFLICT` |
 | Body over limit | 413 | `PAYLOAD_TOO_LARGE` |
 | Upstream Pydantic validation failure | 422 | `VALIDATION_ERROR` |
@@ -166,7 +183,8 @@ via `AbortSignal` (same pattern as `src/tools/runner.js`).
 
 1. **No dedicated Google/GitHub search endpoints** exist upstream. Search = collection + ARQ
    job + evidence. The gateway therefore maps "search" onto `POST .../collections` and
-   `GET /jobs`. A future dedicated search endpoint would be a new FastAPI route requiring
+   result reads via the analyst-gated collections/evidence endpoints (the jobs router is
+   admin-only). A future dedicated search endpoint would be a new FastAPI route requiring
    separate authorization.
 2. **No direct evidence query endpoint** (e.g. `GET /evidence?q=`) exists. Evidence is only
    reachable via `GET .../collections/{cid}/evidence`. `osint.evidence.query` MCP tool design

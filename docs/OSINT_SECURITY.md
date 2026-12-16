@@ -90,16 +90,16 @@ central privilege.
 
 | SERVER role | OSINT `role` claim | Scopes granted | Effective capability |
 | --- | --- | --- | --- |
-| viewer | `viewer` | `osint.read` | GET investigations/collections/evidence/tracer/workspace/assistant-status |
-| operator | `analyst` | `osint.read osint.collect` | + create/patch investigations, collections (searches), tracer mutations, job replay, assistant analyze |
-| admin | `admin` | `osint.read osint.collect` | same data-plane capabilities; OSINT administration (`/users/*`) stays **out of the gateway** |
+| viewer | `viewer` | none | **no OSINT data access.** Upstream data reads are gated by `require_roles(admin, analyst)` (`AnalystUser`); viewer requests are denied `403` at the gateway before any upstream call. |
+| operator | `analyst` | `osint.read osint.collect` | GET (reads) + create/patch investigations, collections (searches), tracer mutations, assistant analyze. The jobs router (`/jobs`, `/jobs/stats`, `/{id}/replay`) is upstream **admin-only** (`AdminUser`) and stays out of operator reach; operators follow progress via analyst-gated `GET .../collections` and evidence. |
+| admin | `admin` | `osint.read osint.collect` | same data-plane capabilities + admin-only jobs router; OSINT administration (`/users/*`) stays **out of the gateway** |
 
 Additional invariants:
 
 - `require_investigation_access` (OSINT) enforces investigation membership per user;
   admin bypasses membership but not the gateway allowlist.
-- Viewer + membership-viewer cannot write (upstream already rejects; gateway scope check
-  makes it a `403` before any upstream call).
+- Viewer has **no** OSINT data access: upstream reads require analyst/admin; writes
+  additionally require write membership. The gateway mints no scopes for viewer.
 - Agents / MCP tools inherit the initiating user's role and scope, never more.
 
 ## 6. Isolation guarantees
