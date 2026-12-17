@@ -9,7 +9,10 @@ const os = require('os');
 const fs = require('fs');
 
 process.env.DATA_DIR = process.env.DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'lw-xml-'));
-process.env.PORT = process.env.PORT || '0';
+// Il processo di test non ascolta alcuna porta (il server e' un processo
+// figlio con porta effimera dedicata), ma il caricamento di config valida
+// PORT: un fallback '0' sarebbe rifiutato (range 1-65535).
+process.env.PORT = process.env.PORT || '3999';
 process.env.ADMIN_TOKEN = 'lw-admin-XMLTEST';
 process.env.STATE_SAVE_MS = '5000';
 
