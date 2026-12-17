@@ -96,6 +96,9 @@ jobs:
           node tests/localAgents.test.js
           node tests/localAgentsPersistenza.test.js
           node tests/stdinShutdown.test.js
+          # Suite XML: avvia un processo server dedicato e usa segnali POSIX
+          # nel teardown, quindi come le suite hardening e' eseguita su Linux.
+          node tests/xmlSecurity.test.js
 
       # Test unitari su Windows: SOLO le suite indipendenti dall'arresto
       # grazioso cross-process (vedi LIMITAZIONE DOCUMENTATA in testa).

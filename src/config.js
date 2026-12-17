@@ -381,6 +381,19 @@ const config = {
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
     corsOrigin: process.env.CORS_ORIGIN || null
   },
+  // Layer XML (Fase Security Foundation): limiti per richiesta. Il parser non
+  // supporta DTD ne' entita' esterne: le uniche entita' processate sono le 5
+  // predefinite e i riferimenti numerici, quindi una entity bomb non ha un
+  // meccanismo di espansione. I limiti qui sotto difendono profondita' e
+  // numero di elementi a monte del parsing.
+  xml: {
+    maxDepth: strictInt('XML_MAX_DEPTH', process.env.XML_MAX_DEPTH, { def: 32, min: 1, max: 512 }),
+    maxElements: strictInt('XML_MAX_ELEMENTS', process.env.XML_MAX_ELEMENTS, {
+      def: 10000,
+      min: 1,
+      max: 1000000
+    })
+  },
   auth: {
     // LONEWOLF_API_KEYS: JSON {"chiave": "admin|operator|viewer"} — le chiavi non vengono mai loggate
     apiKeys: envJson('LONEWOLF_API_KEYS'),
