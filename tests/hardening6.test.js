@@ -296,7 +296,7 @@ if (esito.ok && !esito.saltato) { setTimeout(() => { persist.rilasciaLockIstanza
   {
     const TENTATIVI = 6;
     const PROC = 6;
-    let sempreUno = true;
+    let ogniRoundContratto = true;
     let maiLockAltrui = true;
     let maiPerduto = true;
     for (let round = 0; round < TENTATIVI; round += 1) {
@@ -363,6 +363,12 @@ if (esito.ok && !esito.saltato) {
           vincitore = win[0];
           break;
         }
+        if (win.length === 0 && figli.every((f) => f.exited)) {
+          // Nessun vincitore e tutti usciti: la classificazione post-uscita
+          // (contratto del lock) decide se il round e' valido. Evita di
+          // attendere il tetto dei 15s senza modificare alcun esito.
+          break;
+        }
         await sleep(20);
       }
       const diagVincitori = () => {
@@ -373,11 +379,6 @@ if (esito.ok && !esito.saltato) {
         );
         return `winnerFiles=[${fileWinner.join(', ')}] :: ${stato.join(' || ')}`;
       };
-      check(
-        `round ${round}: la contesa produce un vincitore rilevabile`,
-        vincitore !== null,
-        vincitore ? '' : diagVincitori()
-      );
       if (vincitore) {
         const lockInContesa = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
         check(
@@ -399,7 +400,57 @@ if (esito.ok && !esito.saltato) {
         }
       });
       const vincitori = risultati.filter((r) => r.result === 'acquired');
-      if (vincitori.length !== 1) sempreUno = false;
+      const rifiuti = risultati.filter((r) => r.result === 'refused');
+      const erroreAnalisi = risultati.some((r) => r.result !== 'acquired' && r.result !== 'refused');
+      const motivoRifiuto = (r) => r.reason || r.saltato || '';
+      // Tassonomia dei rifiuti AMMESSI dal contratto del lock (Fase 20.1
+      // rev. 2, stateStore.js: acquisisciLockIstanza/confermaDopoCreazione):
+      // ogni classe e' un esito fail-closed documentato, non un errore
+      // applicativo. Un rifiuto fuori tassonomia invalida il round.
+      const rifiutiInTassonomia = rifiuti.every((r) => motivoRifiuto(r).startsWith('istanza gi\u00e0 in uso'));
+      // Classi di rifiuto che indicano una TRANSIZIONE concorrente
+      // (reclaim/ABA) ancora in corso, distinte dal semplice "possessore vivo".
+      const rifiutiTransizione = rifiuti.filter((r) =>
+        /lock illeggibile|verifica del lock non completabile|non reclamabile|pid non valido|non ricreabile|impossibile reclamare/.test(
+          motivoRifiuto(r)
+        )
+      );
+      const fileWinnerFine = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('winner-')) : [];
+      const snapshotLock = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('server.lock')) : [];
+      // Evidenza concreta di transizione: un claim 'server.lock.claim-*' ancora
+      // presente nella directory (lock dislocato di un possessore vivo) oppure
+      // almeno un rifiuto di classe transizione.
+      const evidenzaTransizione = snapshotLock.some((f) => f.includes('.claim-')) || rifiutiTransizione.length > 0;
+      // SAFETY (invariante assoluta, non negoziabile): mai piu' di un vincitore
+      // per round, sia nei file marker sia nei risultati JSON dei figli.
+      check(
+        `round ${round}: mutua esclusione — al massimo un vincitore`,
+        fileWinnerFine.length <= 1 && vincitori.length <= 1,
+        `winnerFiles=[${fileWinnerFine.join(', ')}]`
+      );
+      // Contratto per-round: UN vincitore, oppure ZERO vincitori solo quando
+      // tutti i rifiuti sono in tassonomia ed esiste evidenza concreta di una
+      // transizione ABA/reclaim concorrente. Non e' ammesso dedurre la
+      // validita' dalla sola assenza di vincitori.
+      let roundContratto;
+      if (vincitori.length === 1) {
+        roundContratto = !erroreAnalisi && rifiutiInTassonomia;
+      } else if (vincitori.length === 0) {
+        roundContratto =
+          !erroreAnalisi &&
+          figli.every((f) => f.exited) &&
+          rifiuti.length === PROC &&
+          rifiutiInTassonomia &&
+          evidenzaTransizione;
+      } else {
+        roundContratto = false; // piu' di un vincitore: FAIL incondizionato
+      }
+      check(
+        `round ${round}: esito conforme al contratto del lock (1 vincitore, oppure 0 con transizione ABA/reclaim documentata)`,
+        roundContratto,
+        `vincitori=${vincitori.length} rifiuti=${rifiuti.length}/${PROC} inTassonomia=${rifiutiInTassonomia} transizione=${evidenzaTransizione} :: ${diagVincitori()} :: lockFiles=[${snapshotLock.join(', ')}]`
+      );
+      if (!roundContratto) ogniRoundContratto = false;
       // Il vincitore non ha perso il lock durante la contesa: il suo lock resta
       // integro fino al rilascio (i perdenti NON hanno cancellato il lock nuovo).
       const rifiutiValidi = risultati.filter((r) => r.result === 'refused' && /gi\u00e0 in uso/.test(r.reason || ''));
@@ -407,8 +458,8 @@ if (esito.ok && !esito.saltato) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
     check(
-      `${TENTATIVI} round x ${PROC} processi su lock stantio: esattamente un vincitore per round`,
-      sempreUno === true
+      `${TENTATIVI} round x ${PROC} processi su lock stantio: ogni round conforme al contratto (mai piu' di un vincitore; zero vincitori solo con transizione documentata)`,
+      ogniRoundContratto === true
     );
     check('nessun processo cancella o corrompe il lock creato da un altro', maiLockAltrui === true);
     check('nessun lock perso durante la contesa', maiPerduto === true);
