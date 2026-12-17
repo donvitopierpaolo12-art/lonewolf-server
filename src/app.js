@@ -15,6 +15,7 @@ const backupRouter = require('./routes/backup');
 const logsRouter = require('./routes/logs');
 const agentLinkRouter = require('./routes/agentLink');
 const csrf = require('./auth/csrf');
+const format = require('./middleware/format');
 const config = require('./config');
 
 const app = express();
@@ -51,6 +52,20 @@ app.use(
     }
   })
 );
+
+// LAYER XML (Security Foundation): corpo grezzo per content-type XML con lo
+// stesso limite del JSON, poi parse sicuro (no DTD, no entita' esterne, limiti
+// profondita'/elementi). Output XML solo su Accept esplicito. Gli stessi
+// controlli di sicurezza (auth, RBAC, CSRF, rate limiting, audit) si applicano
+// a entrambi i formati: nessun percorso parallelo.
+app.use(
+  express.text({
+    type: ['application/xml', 'text/xml'],
+    limit: config.security.maxPayloadBytes
+  })
+);
+app.use(format.xmlResponseNegotiator);
+app.use(format.xmlBodyParser);
 
 app.use(cors.middleware);
 app.use(security.guard);
