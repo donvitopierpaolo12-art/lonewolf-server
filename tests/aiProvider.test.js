@@ -259,25 +259,34 @@ if (process.env[CHILD_FLAG] === '1') {
 
     console.log('--- RISPOSTE HTTP 200: VALIDAZIONE RIGOROSA (maxRetries=0) ---');
     const ok = await runChild({ AI_PROVIDERS: providerJson('mock-ok', 'ok'), ...KEY });
+    // Diagnostica (Fase 2.3/2.5): il motivo del child rende l'errore di
+    // trasporto esatto visibile nei log CI in caso di flake loopback
+    // (nessuna modifica a timeout, retry o asserzioni).
+    const diagOk = () =>
+      `mode=${ok.result.mode} reason=${ok.result.reason || 'n/d'} httpHits=${requestCounts.get('ok') || 0}`;
     check(
       'HTTP 200 con risposta corretta -> ok:true e mode "provider"',
-      ok.result.ok === true && ok.result.mode === 'provider'
+      ok.result.ok === true && ok.result.mode === 'provider',
+      diagOk()
     );
-    check('contenuto della risposta restituito', ok.result.content === 'ciao dal provider');
+    check('contenuto della risposta restituito', ok.result.content === 'ciao dal provider', diagOk());
     check(
       'provider "operativo" SOLO dopo risposta valida e utilizzabile',
-      ok.stats.providers[0].status === 'operativo' && ok.stats.providers[0].lastSuccessAt !== null
+      ok.stats.providers[0].status === 'operativo' && ok.stats.providers[0].lastSuccessAt !== null,
+      diagOk()
     );
     check(
       'usage (token) contabilizzato una sola volta',
-      ok.stats.providers[0].tokensIn === 100 && ok.stats.providers[0].tokensOut === 50
+      ok.stats.providers[0].tokensIn === 100 && ok.stats.providers[0].tokensOut === 50,
+      diagOk()
     );
     check(
       'costo calcolato dallo usage reale',
       Math.abs(ok.stats.providers[0].costUsd - 0.1) < 1e-6,
       `cost=${ok.stats.providers[0].costUsd}`
     );
-    check('una sola richiesta HTTP', (await counts('ok')) === 1);
+    const okHits = await counts('ok');
+    check('una sola richiesta HTTP', okHits === 1, `requests=${okHits}`);
 
     const okNoUsage = await runChild({ AI_PROVIDERS: providerJson('mock-nousage', 'oknousage'), ...KEY });
     check(
