@@ -52,7 +52,12 @@ function handler(req, res) {
   if (req.identity && req.identity.via === 'admin_token') {
     security.noteSystemEvent('sse_admin_token_rifiutato', 'admin');
     res.writeHead(403, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ success: false, error: 'Apertura SSE non consentita con ADMIN_TOKEN: usare sessione web o api key' }));
+    res.end(
+      JSON.stringify({
+        success: false,
+        error: 'Apertura SSE non consentita con ADMIN_TOKEN: usare sessione web o api key'
+      })
+    );
     return;
   }
   // Cap connessioni (Fase 18): oltre il limite la connessione viene rifiutata
