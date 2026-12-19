@@ -40,7 +40,9 @@ router.post('/reason', requireRole('operator'), (req, res) => {
   }
   const goal = typeof body.goal === 'string' ? body.goal : typeof body.text === 'string' ? body.text : '';
   if (goal.length > config.ai.goalMaxChars) {
-    return res.status(413).json({ success: false, error: `campo "goal" oltre il limite di ${config.ai.goalMaxChars} caratteri` });
+    return res
+      .status(413)
+      .json({ success: false, error: `campo "goal" oltre il limite di ${config.ai.goalMaxChars} caratteri` });
   }
   ai.reason({
     goal: body.goal || body.text,
