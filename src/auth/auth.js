@@ -3,7 +3,34 @@ const security = require('../security/security');
 const persist = require('../persist/stateStore');
 const webSessions = require('./session');
 const crypto = require('crypto');
+const { EventEmitter } = require('events');
 const { isValidIp } = require('../utils/netip');
+
+// FASE 4.8 (F-4.7-02): notifica interna di revoca chiave. La revoca di una
+// chiave API (o la sua scomparsa da LONEWOLF_API_KEYS via reloadKeys) emette
+// l'hash COMPLETO della chiave: il modulo SSE chiude gli stream aperti con
+// quella chiave (registro dedicato) e il safety-net su heartbeat copre i
+// percorsi non notificati. hashKey e' un valore interno: mai loggato.
+const keyRevocationEvents = new EventEmitter();
+keyRevocationEvents.setMaxListeners(0);
+function notifyKeyRevoked(keyHash) {
+  try {
+    keyRevocationEvents.emit('key_revoked', keyHash);
+  } catch (err) {
+    // La notifica non deve mai rompere il percorso di revoca. Diagnostica
+    // senza identificativi (FASE 4.9): l'errore non resta silenzioso.
+    console.warn('[sse] notifica revoca chiave: listener in errore:', err && err.message);
+  }
+}
+function onKeyRevocation(listener) {
+  keyRevocationEvents.on('key_revoked', listener);
+}
+// Viva solo se attiva e non revocata (il reload che rimuove la chiave la fa
+// sparire da keys -> safety-net la chiude al heartbeat successivo).
+function isKeyAlive(keyHash) {
+  if (typeof keyHash !== 'string') return false;
+  return keys.has(keyHash) && !revoked.has(keyHash);
+}
 
 // RUOLI: viewer < operator < admin. Le chiavi API vengono lette da env al require,
 // conservate solo come hash SHA-256 in memoria e mai loggate né restituite.
@@ -125,6 +152,9 @@ function revokeKey(idOrRaw, opzioni) {
   keyUsage.delete(hash);
   keysVersion += 1;
   security.noteSystemEvent('auth_key_revocata', idDaHash(hash));
+  // FASE 4.8 (F-4.7-02): notifica SSE — gli stream header-auth aperti con
+  // questa chiave vengono chiusi (registro dedicato + safety-net heartbeat).
+  notifyKeyRevoked(hash);
   // INVALIDAZIONE DELLE SESSIONI WEB (Fase 3.1): la revoca di una chiave
   // invalida immediatamente le sessioni web autenticate con quella chiave.
   webSessions.revokeForKeyHash(hash);
@@ -146,6 +176,7 @@ function reloadKeys() {
       return { ok: false, reason: 'LONEWOLF_API_KEYS non e un oggetto' };
     }
   }
+  const precedenti = new Set(keys.keys());
   keys.clear();
   loadKeys(parsed);
   applicaChiaviCustom();
@@ -154,6 +185,11 @@ function reloadKeys() {
   // dopo il reload vengono invalidate (una chiave scomparsa dall'ambiente non
   // mantiene vive le sue sessioni).
   webSessions.revokeForInactiveKeys(new Set(keys.keys()));
+  // FASE 4.8 (F-4.7-02): notifica SSE per le chiavi scomparse dal reload:
+  // gli stream header-auth aperti con quelle chiavi vengono chiusi.
+  for (const h of precedenti) {
+    if (!keys.has(h)) notifyKeyRevoked(h);
+  }
   security.noteSystemEvent('auth_keys_reload', `attive: ${keys.size}`);
   return { ok: true, version: keysVersion, active: keys.size };
 }
@@ -244,7 +280,10 @@ function identityFromRequest(req) {
       usage.count += 1;
       usage.lastAt = Date.now();
       keyUsage.set(hash, usage);
-      return { role, via: 'api_key', id: `key-${hash.slice(0, 12)}` };
+      // FASE 4.8: keyHash completo incluso come campo INTERNO dell'identita'
+      // (mai loggato, mai in risposte): serve al registro SSE per associare lo
+      // stream alla credenziale header e chiuderla alla revoca (F-4.7-02).
+      return { role, via: 'api_key', id: `key-${hash.slice(0, 12)}`, keyHash: hash };
     }
   }
   // SESSIONE WEB (Fase 3.1): consultata SOLO in assenza di header di
@@ -253,7 +292,9 @@ function identityFromRequest(req) {
   // momento del login; l'inattivita'/scadenza sono verificate in resolve().
   const session = webSessions.fromRequest(req);
   if (session) {
-    return { role: session.role, via: 'session', id: webSessions.maskedId(session.idHash) };
+    // FASE 4.8: idHash completo come campo INTERNO (chiave esatta del registro
+    // SSE, nessuna collisione da prefisso troncato a 48 bit).
+    return { role: session.role, via: 'session', id: webSessions.maskedId(session.idHash), idHash: session.idHash };
   }
   return { role: null, via: 'anonimo', id: null };
 }
@@ -350,5 +391,7 @@ module.exports = {
   reloadKeys,
   createKey,
   keysSnapshot,
-  restore
+  restore,
+  onKeyRevocation,
+  isKeyAlive
 };

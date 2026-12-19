@@ -15,7 +15,7 @@ function check(name, condition, detail = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function get(path, headers = {}) {
-  return fetch(BASE + path, { headers, redirect: 'manual' });
+  return fetch(BASE + path, { headers: { ...OBS, ...headers }, redirect: 'manual' });
 }
 
 async function post(path, headers = {}, body) {
@@ -23,6 +23,7 @@ async function post(path, headers = {}, body) {
 }
 
 const ADMIN = { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' };
+const OBS = { 'x-lonewolf-key': process.env.OBS_KEY || 'lw-integration-key' };
 
 async function main() {
   console.log('--- 1. API FONDAMENTALI (regressione Fase 1) ---');
@@ -99,8 +100,8 @@ async function main() {
   console.log('--- 3. SSE /api/events ---');
   const controller = new AbortController();
   const sse = await fetch(BASE + '/api/events', {
-    signal: controller.signal,
-    headers: { Accept: 'text/event-stream' }
+    headers: { ...OBS, Accept: 'text/event-stream' },
+    signal: controller.signal
   });
   check(
     'SSE -> 200 text/event-stream',
@@ -280,8 +281,8 @@ async function main() {
   console.log('--- 8. SSE MULTIPLA E ESTINZIONE CONTEGGI ---');
   const c1 = new AbortController();
   const c2 = new AbortController();
-  const s1 = fetch(BASE + '/api/events', { signal: c1.signal });
-  const s2 = fetch(BASE + '/api/events', { signal: c2.signal });
+  const s1 = fetch(BASE + '/api/events', { signal: c1.signal, headers: OBS });
+  const s2 = fetch(BASE + '/api/events', { signal: c2.signal, headers: OBS });
   const [r1, r2] = await Promise.all([s1, s2]);
   await sleep(500);
   check('due sessioni SSE simultanee -> 200', r1.status === 200 && r2.status === 200);

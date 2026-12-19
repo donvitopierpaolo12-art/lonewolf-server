@@ -1,4 +1,5 @@
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
+const OBS = { 'x-lonewolf-key': process.env.OBS_KEY || 'lw-test-key-oper-01' };
 let passed = 0;
 let failed = 0;
 
@@ -15,7 +16,7 @@ function check(name, condition, detail = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function get(path, headers = {}) {
-  return fetch(BASE + path, { headers, redirect: 'manual' });
+  return fetch(BASE + path, { headers: { ...OBS, ...headers }, redirect: 'manual' });
 }
 
 const ADMIN = { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' };
@@ -153,7 +154,7 @@ async function main() {
 
   console.log('--- 7. SSE: EVENTI AGENTI IN STREAM ---');
   const controller = new AbortController();
-  const sse = await fetch(BASE + '/api/events', { signal: controller.signal });
+  const sse = await fetch(BASE + '/api/events', { signal: controller.signal, headers: OBS });
   const reader = sse.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';

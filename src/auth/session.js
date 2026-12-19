@@ -23,6 +23,47 @@ const security = require('../security/security');
 const ID_BYTES = 32;
 const sessions = new Map(); // hash del token -> { idHash, role, keyHash, createdAt, lastSeen }
 
+// FASE 4.7 (SSE-1): notifica interna di revoca. Ogni rimozione di sessione
+// emette sui listener registrati via onRevocation() l'idHash COMPLETO (SHA-256,
+// 256 bit): il modulo SSE lo usa come chiave del registro stream. FASE 4.8:
+// la chiave del registro non e' piu' l'id mascherato troncato a 48 bit ma
+// l'idHash completo, eliminando qualunque collisione tra prefissi. idHash e'
+// un valore interno: non compare in log, risposte HTTP o messaggi al client
+// (gli eventi pubblicati sul bus usano solo l'id mascherato).
+const { EventEmitter } = require('events');
+const revocationEvents = new EventEmitter();
+revocationEvents.setMaxListeners(0);
+
+function notifyRevoked(idHash) {
+  try {
+    revocationEvents.emit('revoked', idHash);
+  } catch (err) {
+    // La notifica non deve mai rompere il percorso di revoca. Diagnostica
+    // senza identificativi (FASE 4.9): l'errore non resta silenzioso.
+    console.warn('[sse] notifica revoca sessione: listener in errore:', err && err.message);
+  }
+}
+
+// Registro dei listener di revoca (usato dal modulo SSE, non dalle route).
+function onRevocation(listener) {
+  revocationEvents.on('revoked', listener);
+}
+
+// FASE 4.8: verifica di vita per idHash COMPLETO: true solo se la sessione
+// esiste ancora ed e' entro i TTL (assoluto e inattivita'). Una sessione
+// scaduta ma non ancora rimossa dalla mappa (la rimozione avviene in
+// resolve()) NON e' viva: il safety-net SSE deve chiuderla al primo
+// heartbeat successivo.
+function isIdHashAlive(idHash) {
+  if (typeof idHash !== 'string') return false;
+  const session = sessions.get(idHash);
+  if (!session) return false;
+  const now = Date.now();
+  if (now - session.createdAt >= config.session.ttlMs) return false;
+  if (now - session.lastSeen >= config.session.idleTtlMs) return false;
+  return true;
+}
+
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
@@ -40,6 +81,7 @@ function evictOldest(motivo) {
   if (!oldest) return;
   sessions.delete(oldest.idHash);
   security.noteSystemEvent('web_session_evict', `${maskedId(oldest.idHash)} (${motivo})`);
+  notifyRevoked(oldest.idHash);
 }
 
 // Crea una sessione. `keyHash` e' l'hash della chiave API usata al login
@@ -85,11 +127,13 @@ function resolve(token) {
   if (now - session.createdAt >= config.session.ttlMs) {
     sessions.delete(hash);
     security.noteSystemEvent('web_session_scaduta', maskedId(hash));
+    notifyRevoked(hash);
     return null;
   }
   if (now - session.lastSeen >= config.session.idleTtlMs) {
     sessions.delete(hash);
     security.noteSystemEvent('web_session_inattiva', maskedId(hash));
+    notifyRevoked(hash);
     return null;
   }
   session.lastSeen = now;
@@ -97,12 +141,17 @@ function resolve(token) {
 }
 
 function revokeByIdHash(idHash) {
-  return sessions.delete(idHash);
+  const removed = sessions.delete(idHash);
+  if (removed) notifyRevoked(idHash);
+  return removed;
 }
 
 function revokeByToken(token) {
   if (typeof token !== 'string' || token === '') return false;
-  return sessions.delete(hashToken(token));
+  const idHash = hashToken(token);
+  const removed = sessions.delete(idHash);
+  if (removed) notifyRevoked(idHash);
+  return removed;
 }
 
 // Revoca per id pubblico (endpoint admin): match esatto sull'id mascherato.
@@ -114,6 +163,7 @@ function revokeByMaskedId(masked) {
     if (maskedId(session.idHash) === masked) {
       sessions.delete(session.idHash);
       security.noteSystemEvent('web_session_revocata', masked);
+      notifyRevoked(session.idHash);
       return { ok: true, id: masked };
     }
   }
@@ -122,12 +172,13 @@ function revokeByMaskedId(masked) {
 
 // REVOCA GLOBALE (equivale al logout forzato di tutti gli utenti web).
 function revokeAll() {
-  const count = sessions.size;
+  const ids = [...sessions.keys()];
   sessions.clear();
-  if (count > 0) {
-    security.noteSystemEvent('web_session_revoca_globale', `${count} sessioni revocate`);
+  if (ids.length > 0) {
+    security.noteSystemEvent('web_session_revoca_globale', `${ids.length} sessioni revocate`);
+    for (const idHash of ids) notifyRevoked(idHash);
   }
-  return count;
+  return ids.length;
 }
 
 // INVALIDAZIONE A CATENA (Fase 3.1): chiamata da auth.revokeKey quando una
@@ -136,12 +187,15 @@ function revokeAll() {
 function revokeForKeyHash(keyHash) {
   if (!keyHash) return 0;
   let count = 0;
+  const revokedIds = [];
   for (const session of sessions.values()) {
     if (session.keyHash === keyHash) {
       sessions.delete(session.idHash);
+      revokedIds.push(session.idHash);
       count += 1;
     }
   }
+  for (const idHash of revokedIds) notifyRevoked(idHash);
   if (count > 0) {
     security.noteSystemEvent(
       'web_session_invalidazione_chiave',
@@ -154,14 +208,20 @@ function revokeForKeyHash(keyHash) {
 // Chiamata da auth.reloadKeys: le sessioni legate a chiavi NON PIU' ATTIVE
 // (rimosse dall'ambiente senza revoca esplicita) vengono invalidate
 // (fail-closed: se la chiave non esiste piu', la sessione non puo' sopravvivere).
+// FASE 4.8 (F-4.8-01): revokeForInactiveKeys (path reloadKeys) rimuoveva le
+// sessioni SENZA notifica: gli stream SSE restavano attivi fino al safety-net
+// (<= 15s). Ora ogni rimozione notifica, come tutti gli altri percorsi.
 function revokeForInactiveKeys(activeHashes) {
   let count = 0;
+  const revokedIds = [];
   for (const session of sessions.values()) {
     if (session.keyHash && !activeHashes.has(session.keyHash)) {
       sessions.delete(session.idHash);
+      revokedIds.push(session.idHash);
       count += 1;
     }
   }
+  for (const idHash of revokedIds) notifyRevoked(idHash);
   if (count > 0) {
     security.noteSystemEvent('web_session_invalidazione_reload', `${count} sessioni revocate (chiavi non piu' attive)`);
   }
@@ -224,6 +284,8 @@ function fromRequest(req) {
 module.exports = {
   create,
   resolve,
+  onRevocation,
+  isIdHashAlive,
   revokeByIdHash,
   revokeByToken,
   revokeByMaskedId,

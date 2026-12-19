@@ -4,6 +4,34 @@ const security = require('../security/security');
 const agents = require('../agents');
 const sseClients = require('./clients');
 const { createClientWriter } = require('./writer');
+const webSessions = require('../auth/session');
+const webAuth = require('../auth/auth');
+const sessionRegistry = require('./sessionRegistry');
+
+// FASE 4.7 (SSE-1): notifica immediata di revoca. UN SOLO listener a livello
+// di modulo: ogni revoca chiude gli stream della sessione interessata (e solo
+// quelli). La chiusura passa dal cleanup idempotente del client, che rimuove
+// il registro, il listener bus, il timer e la voce dal set dei client.
+// FASE 4.8: la chiave del registro e' l'idHash COMPLETO della sessione
+// (nessuna collisione da prefisso troncato); il listener non espone idHash.
+webSessions.onRevocation((idHash) => {
+  const closedCount = sessionRegistry.closeForSession(idHash);
+  if (closedCount > 0) {
+    eventBus.publish('sse_session_closed', { streams: closedCount });
+  }
+});
+
+// FASE 4.8 (F-4.7-02): registro dedicato per gli stream header-auth via API
+// key (credenziali revocabili). La revoca della chiave (o la sua scomparsa da
+// LONEWOLF_API_KEYS dopo un reload) chiude gli stream aperti con quella
+// chiave. Lo stream admin-token NON e' registrato: il token non e' revocabile
+// a runtime (costante d'ambiente), limite documentato.
+webAuth.onKeyRevocation((keyHash) => {
+  const closedCount = sessionRegistry.closeForSession(keyHash);
+  if (closedCount > 0) {
+    eventBus.publish('sse_key_closed', { streams: closedCount });
+  }
+});
 
 function buildSnapshot() {
   return {
@@ -15,6 +43,18 @@ function buildSnapshot() {
 }
 
 function handler(req, res) {
+  // FASE 4.9 (F-4.8-05): ADMIN_TOKEN non e' revocabile a runtime (env, letta a
+  // boot): uno stream aperto con questa identita' resterebbe valido fino a
+  // riavvio, senza chiusura alla revoca. Policy fail-closed: l'apertura SSE
+  // richiede una credenziale revocabile (sessione cookie o api key). Il
+  // controllo e' sull'identita' prodotta dal middleware, non sugli header
+  // grezzi: nessun aggiramento via header alternativi, cookie o parametri URL.
+  if (req.identity && req.identity.via === 'admin_token') {
+    security.noteSystemEvent('sse_admin_token_rifiutato', 'admin');
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'Apertura SSE non consentita con ADMIN_TOKEN: usare sessione web o api key' }));
+    return;
+  }
   // Cap connessioni (Fase 18): oltre il limite la connessione viene rifiutata
   // prima di allocare listener e buffer (fail-closed, HTTP 503).
   if (!sseClients.canAccept()) {
@@ -35,6 +75,12 @@ function handler(req, res) {
   // retry o lo snapshot iniziale (prima che subscription e timer esistano).
   let heartbeat = null;
   let unsubscribe = null;
+  // FASE 5.0 (F-5.0-03): dichiarati PRIMA della creazione del writer: cleanup()
+  // e' richiamabile dal writer durante writeRetry/snapshot iniziale (overflow),
+  // prima che le dichiarazioni originali (post-add) siano valutate (TDZ).
+  let sessionEntry = null;
+  let registryKey = null;
+  let registryCheck = null;
 
   // Fase 18.3-B: UN SOLO writer per client. Retry, snapshot iniziale, eventi
   // del bus, heartbeat e messaggi di sistema passano tutti da qui: lo stesso
@@ -90,8 +136,33 @@ function handler(req, res) {
   const connectedAt = sseClients.add(res);
   eventBus.publish('sse_connect', { sseClients: connectedAt });
 
+  // FASE 4.7 (SSE-1): associazione stream <-> credenziale. FASE 4.8: chiave
+  // di registro = idHash completo (sessioni cookie) oppure keyHash completo
+  // (api key header); admin-token non revocabile a runtime -> non registrato
+  // (limite documentato). Le voci sono rimosse dal cleanup (nessun leak).
+  if (req.identity && req.identity.via === 'session' && typeof req.identity.idHash === 'string') {
+    registryKey = req.identity.idHash;
+    registryCheck = () => webSessions.isIdHashAlive(registryKey);
+    sessionEntry = { close: () => cleanup() };
+    sessionRegistry.register(registryKey, sessionEntry);
+  } else if (req.identity && req.identity.via === 'api_key' && typeof req.identity.keyHash === 'string') {
+    registryKey = req.identity.keyHash;
+    registryCheck = () => webAuth.isKeyAlive(registryKey);
+    sessionEntry = { close: () => cleanup() };
+    sessionRegistry.register(registryKey, sessionEntry);
+  }
+
   heartbeat = setInterval(() => {
     if (closed) return;
+    // FASE 4.7: safety-net periodico. Copre scadenza naturale, idle expiry,
+    // evict e qualunque percorso di revoca che non abbia notificato. FASE 4.8:
+    // vale anche per le api key header (revoca, ricaricamento env). Se la
+    // credenziale non e' piu' valida il client viene chiuso in modo pulito.
+    if (registryKey && registryCheck && !registryCheck()) {
+      eventBus.publish('sse_session_closed', { reason: 'safety_net' });
+      cleanup();
+      return;
+    }
     writer.writeHeartbeat();
   }, 15000);
 
@@ -101,6 +172,10 @@ function handler(req, res) {
     writer.close();
     if (heartbeat) clearInterval(heartbeat);
     if (unsubscribe) unsubscribe();
+    if (registryKey && sessionEntry) {
+      sessionRegistry.unregister(registryKey, sessionEntry);
+      sessionEntry = null;
+    }
     const remaining = sseClients.remove(res);
     eventBus.publish('sse_disconnect', { sseClients: remaining });
     try {

@@ -199,6 +199,7 @@ function postUnblock(ip, token) {
 }
 
 function get(path, headers = {}) {
+  headers = { 'x-lonewolf-key': 'lw-unblock-test-key', ...headers };
   return new Promise((resolve, reject) => {
     http
       .get(`${BASE}${path}`, { headers }, (res) => {
@@ -342,6 +343,7 @@ async function main() {
     env: {
       ...process.env,
       ADMIN_TOKEN,
+      LONEWOLF_API_KEYS: JSON.stringify({ 'lw-unblock-test-key': 'viewer' }),
       PORT: String(SERVER_PORT),
       TRUST_PROXY: 'true',
       DATA_DIR: path.join(os.tmpdir(), 'lw172-unblock'),

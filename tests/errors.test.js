@@ -22,12 +22,16 @@ function check(name, ok, extra = '') {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const API_KEY = { 'x-lonewolf-key': 'lw-errors-test-key' };
+const getApi = (p) => fetch(`http://127.0.0.1:${PORT}${p}`, { headers: API_KEY });
+
 function serverEnv(dataDir, extra = {}) {
   return {
     ...process.env,
     PORT: String(PORT),
     HOST: '127.0.0.1',
     ADMIN_TOKEN: 'lw-admin-TEST',
+    LONEWOLF_API_KEYS: JSON.stringify({ 'lw-errors-test-key': 'admin' }),
     DATA_DIR: dataDir,
     SUSPICIOUS_THRESHOLD: '50',
     ...extra
@@ -130,7 +134,7 @@ async function scenarioCorruption() {
   const dir = makeDir('corrupt');
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ checksum: 'x'.repeat(64), payload: '{"format":1}' }));
   const server = await startServer(dir);
-  const sec = await (await fetch(`http://127.0.0.1:${PORT}/api/security`)).json();
+  const sec = await (await getApi('/api/security')).json();
   check('server operativo nonostante lo stato corrotto', sec.success === true);
   check(
     'evento persist_corrupt registrato',
@@ -179,7 +183,7 @@ async function scenarioIncomplete() {
     JSON.stringify({ checksum: crypto.createHash('sha256').update(payload).digest('hex'), payload })
   );
   const server = await startServer(dir);
-  const sec = await (await fetch(`http://127.0.0.1:${PORT}/api/security`)).json();
+  const sec = await (await getApi('/api/security')).json();
   check(
     'contatori recuperati dal file temporaneo',
     sec.counters.blocksIssued === 1 && sec.counters.suspiciousAttempts === 9,
@@ -190,7 +194,7 @@ async function scenarioIncomplete() {
     'evento persist_incomplete registrato',
     sec.events.some((e) => e.type === 'persist_incomplete')
   );
-  const metrics = await (await fetch(`http://127.0.0.1:${PORT}/api/metrics`)).json();
+  const metrics = await (await getApi('/api/metrics')).json();
   check('metriche ripristinate dal temporaneo', metrics.requests.total >= 42, `total=${metrics.requests.total}`);
   await stopServer(server.child);
 }
@@ -212,14 +216,14 @@ async function scenarioStaleAnchor() {
     })
   );
   const server = await startServer(dir);
-  const agents = await (await fetch(`http://127.0.0.1:${PORT}/api/agents`)).json();
+  const agents = await (await getApi('/api/agents')).json();
   check(
     'ancora disallineata classificata come interruzione',
     agents.guard.integrity !== 'COMPROMESSA: registro sospetto conservato in sola lettura',
     agents.guard.integrity
   );
   check('catena continuata con ancora ripristinata', agents.registryAnchored === true);
-  const sec = await (await fetch(`http://127.0.0.1:${PORT}/api/security`)).json();
+  const sec = await (await getApi('/api/security')).json();
   check(
     'evento persist_incomplete presente',
     sec.events.some((e) => e.type === 'persist_incomplete')
@@ -244,7 +248,7 @@ async function scenarioTamper() {
     })
   );
   const server = await startServer(dir);
-  const agents = await (await fetch(`http://127.0.0.1:${PORT}/api/agents`)).json();
+  const agents = await (await getApi('/api/agents')).json();
   check('registro marcato COMPROMESSA', agents.guard.integrity.includes('COMPROMESSA'), agents.guard.integrity);
   check('ancora non più valida', agents.registryAnchored === false);
   check(
@@ -252,7 +256,7 @@ async function scenarioTamper() {
     agents.guard.registrySize === registry.length,
     `${agents.guard.registrySize} voci`
   );
-  const sec = await (await fetch(`http://127.0.0.1:${PORT}/api/security`)).json();
+  const sec = await (await getApi('/api/security')).json();
   check(
     'evento persist_tamper registrato',
     sec.events.some((e) => e.type === 'persist_tamper')
@@ -263,7 +267,7 @@ async function scenarioTamper() {
   );
   await fetch(`http://127.0.0.1:${PORT}/api/status?q=%3Cscript%3E`);
   await sleep(300);
-  const agents2 = await (await fetch(`http://127.0.0.1:${PORT}/api/agents`)).json();
+  const agents2 = await (await getApi('/api/agents')).json();
   check(
     'registro sospetto NON esteso né sovrascritto',
     agents2.guard.registrySize === registry.length,
@@ -278,13 +282,13 @@ async function scenarioFilesystem() {
   const filePath = path.join(dir, 'occupato');
   fs.writeFileSync(filePath, 'questo file occupa il posto della directory');
   const server = await startServer(filePath);
-  const sec = await (await fetch(`http://127.0.0.1:${PORT}/api/security`)).json();
+  const sec = await (await getApi('/api/security')).json();
   check('server operativo senza persistenza', sec.success === true);
   check(
     'evento persist_error registrato',
     sec.events.some((e) => e.type === 'persist_error')
   );
-  const agents = await (await fetch(`http://127.0.0.1:${PORT}/api/agents`)).json();
+  const agents = await (await getApi('/api/agents')).json();
   check('agenti ONLINE anche senza persistenza', agents.core.status === 'ONLINE' && agents.guard.status === 'ONLINE');
   const code = await stopServer(server.child);
   check('chiusura ordinata senza persistenza', code === 0);

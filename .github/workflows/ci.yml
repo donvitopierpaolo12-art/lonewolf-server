@@ -140,7 +140,7 @@ jobs:
         # del processo node, non quello di npm che non propaga il segnale al figlio.
         # URL su 127.0.0.1 (Fase 1-bis): il bind di default e' solo loopback.
         run: |
-          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" node server.js &
+          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" LONEWOLF_API_KEYS='{"lw-integration-key":"viewer","lw-test-key-oper-01":"operator"}' node server.js &
           SERVER_PID=$!
           node tests/wait_for_server.js http://127.0.0.1:3000/api/status 30000
           ADMIN_TOKEN=lw-admin-TEST node tests/integration.test.js

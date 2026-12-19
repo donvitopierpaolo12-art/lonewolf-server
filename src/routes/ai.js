@@ -1,14 +1,15 @@
 const express = require('express');
+const config = require('../config');
 const ai = require('../ai');
 const { requireRole } = require('../auth/auth');
 const security = require('../security/security');
 
 const router = express.Router();
 
-// STATUS PUBBLICO (Fase 18): solo aggregati (modalita', statistiche numeriche,
+// STATUS AI (Fase 18, R1: protetto, ruolo minimo viewer): solo aggregati (modalita', statistiche numeriche,
 // provider senza errori grezzi, totale memoria). Nessuna lezione privata,
 // nessun identificativo di sessione, nessun dettaglio dei provider.
-router.get('/status', (req, res) => {
+router.get('/status', requireRole('viewer'), (req, res) => {
   res.json({ success: true, ...ai.publicSnapshot() });
 });
 
@@ -33,6 +34,13 @@ router.post('/reason', requireRole('operator'), (req, res) => {
   const body = req.body || {};
   if (!body.goal && !body.text) {
     return res.status(400).json({ success: false, error: 'campo "goal" obbligatorio' });
+  }
+  if (typeof body.goal !== 'string' && typeof body.text !== 'string') {
+    return res.status(400).json({ success: false, error: 'campo "goal" deve essere una stringa' });
+  }
+  const goal = typeof body.goal === 'string' ? body.goal : typeof body.text === 'string' ? body.text : '';
+  if (goal.length > config.ai.goalMaxChars) {
+    return res.status(413).json({ success: false, error: `campo "goal" oltre il limite di ${config.ai.goalMaxChars} caratteri` });
   }
   ai.reason({
     goal: body.goal || body.text,
