@@ -162,7 +162,7 @@ jobs:
           ADMIN_TOKEN: lw-admin-TEST
           PORT: '3000'
         run: |
-          DATA_DIR="$RUNNER_TEMP/lonewolf-load" node server.js &
+          DATA_DIR="$RUNNER_TEMP/lonewolf-load" LONEWOLF_API_KEYS='{"lw-load-viewer-TESTKEY":"viewer"}' node server.js &
           SERVER_PID=$!
           node tests/wait_for_server.js http://127.0.0.1:3000/api/status 30000
           node tests/load_sse.test.js
