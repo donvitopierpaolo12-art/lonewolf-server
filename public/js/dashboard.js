@@ -78,6 +78,8 @@
   let knownBoot = null;
   let eventSource = null;
   let fallbackTimer = null;
+  let mainTimer = null;
+  let refreshInFlight = false;
 
   const nowClock = () => new Date().toLocaleTimeString('it-IT');
 
@@ -360,6 +362,12 @@
     eventSource.onerror = () => {
       setSseState(false);
       setOnline(false);
+      if (window.LWAuth && !window.LWAuth._status().authenticated) {
+        // FASE 4.6: nessun reconnect con sessione non valida (logout/revoca/scadenza).
+        if (eventSource) { try { eventSource.close(); } catch (e) { /* già chiuso */ } eventSource = null; }
+        addLog('Connessione SSE chiusa (sessione non valida)', 'err');
+        return;
+      }
       addLog('Connessione SSE interrotta — riconnessione automatica…', 'err');
     };
   }
@@ -372,10 +380,9 @@
     }, REFRESH_INTERVAL);
   }
 
+  // FASE 4.5: fetch centralizzato (401 → overlay login via LWAuth).
   async function fetchJson(endpoint) {
-    const res = await fetch(endpoint, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`${endpoint} -> HTTP ${res.status}`);
-    return res.json();
+    return window.LWApi.fetchJson(endpoint);
   }
 
   let lastAgentsRefresh = 0;
@@ -413,6 +420,8 @@
   }
 
   async function refreshAll(verbose) {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
     try {
       const [metricsData, securityData, agentsData] = await Promise.all([
         fetchJson('/api/metrics'),
@@ -426,10 +435,16 @@
     } catch (err) {
       setOnline(false);
       addLog(`Errore aggiornamento: ${err.message}`, 'err');
+    } finally {
+      refreshInFlight = false;
     }
   }
 
   el.refreshBtn.addEventListener('click', () => {
+    if (window.LWAuth && !window.LWAuth._status().authenticated) {
+      addLog('Accesso richiesto: autenticarsi per aggiornare i dati', 'err');
+      return;
+    }
     addLog('Test manuale API avviato...');
     refreshAll(true);
   });
@@ -441,11 +456,34 @@
 
   window.addEventListener('online', () => {
     addLog('Connessione di rete ripristinata');
-    refreshAll(false);
+    if (window.LWAuth && window.LWAuth._status().authenticated) refreshAll(false);
   });
 
-  updateTime();
-  refreshAll(false);
-  setInterval(updateTime, REFRESH_INTERVAL);
-  connectEvents();
+  // FASE 4.6: le attività protette (polling metrics/security/agents, SSE) sono
+  // subordinate all'autenticazione. Al termine della sessione: stop polling,
+  // chiusura SSE, pulizia del log (dati operativi protetti) — immediata.
+  function activate() {
+    if (mainTimer) return;
+    updateTime();
+    refreshAll(false);
+    mainTimer = setInterval(updateTime, REFRESH_INTERVAL);
+    connectEvents();
+  }
+
+  function deactivate() {
+    if (mainTimer) { clearInterval(mainTimer); mainTimer = null; }
+    if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+    if (eventSource) { try { eventSource.close(); } catch (e) { /* già chiuso */ } eventSource = null; }
+    setSseState(false);
+    setOnline(false);
+    clearProtectedDom();
+  }
+
+  function clearProtectedDom() {
+    if (el.log) el.log.innerHTML = '';
+  }
+
+  document.addEventListener('lw:authenticated', () => activate());
+  document.addEventListener('lw:session-lost', () => deactivate());
+  document.addEventListener('lw:logout', () => deactivate());
 })();
