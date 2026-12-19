@@ -1,5 +1,9 @@
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// R1 (FASE 5.0): gli endpoint di osservabilita' e SSE richiedono un'identita'
+// viewer. La suite usa una chiave API di test (revocabile): l'ADMIN_TOKEN non
+// e' ammesso su SSE dalla policy fail-closed (F-4.8-05).
+const VIEWER = { 'x-lonewolf-key': process.env.LW_LOAD_VIEWER_KEY || 'lw-load-viewer-TESTKEY' };
 
 async function get(path, headers = {}) {
   return fetch(BASE + path, { headers });
@@ -7,7 +11,7 @@ async function get(path, headers = {}) {
 
 async function main() {
   console.log('--- LOAD TEST SSE: 50 client simultanei sotto burst ---');
-  const base = await (await get('/api/metrics')).json();
+  const base = await (await get('/api/metrics', VIEWER)).json();
   console.log(
     `RSS baseline: ${Math.round(base.process.rssBytes / 1048576)}MB · richieste totali: ${base.requests.total}`
   );
@@ -17,7 +21,9 @@ async function main() {
   for (let i = 0; i < 50; i++) {
     const c = new AbortController();
     controllers.push(c);
-    streams.push(fetch(BASE + '/api/events', { signal: c.signal, headers: { Accept: 'text/event-stream' } }));
+    streams.push(
+      fetch(BASE + '/api/events', { signal: c.signal, headers: { Accept: 'text/event-stream', ...VIEWER } })
+    );
   }
   const responses = await Promise.all(streams);
   const allOk = responses.every((r) => r.status === 200);
@@ -47,7 +53,7 @@ async function main() {
   })();
 
   await sleep(1500);
-  const mid = await (await get('/api/metrics')).json();
+  const mid = await (await get('/api/metrics', VIEWER)).json();
   console.log(`RSS durante carico: ${Math.round(mid.process.rssBytes / 1048576)}MB · client SSE: ${mid.sseClients}`);
 
   const t0 = Date.now();
@@ -73,7 +79,7 @@ async function main() {
     `endpoint admin risulta reattivo anche col blocco attivo → ${un.status} in ${unMs}ms (unblocked=${unBody.unblocked})`
   );
 
-  const after = await (await get('/api/metrics')).json();
+  const after = await (await get('/api/metrics', VIEWER)).json();
   console.log(
     `RSS dopo burst: ${Math.round(after.process.rssBytes / 1048576)}MB · heap: ${Math.round(after.process.heapUsedBytes / 1048576)}MB`
   );
@@ -89,7 +95,7 @@ async function main() {
     totalEvents += c;
   });
 
-  const final = await (await get('/api/metrics')).json();
+  const final = await (await get('/api/metrics', VIEWER)).json();
   console.log(`Eventi consegnati: ${totalEvents} (client attivi sul flusso: ${activeClients}/50)`);
   console.log(
     `RSS finale: ${Math.round(final.process.rssBytes / 1048576)}MB · client SSE residui: ${final.sseClients}`
@@ -118,7 +124,7 @@ async function expiryTest() {
   r = await get('/api/status');
   console.log('dopo quiete:', r.status === 200 ? '200 OK (riabilitazione automatica)' : 'FAIL ' + r.status);
 
-  const sec = await (await get('/api/security')).json();
+  const sec = await (await get('/api/security', VIEWER)).json();
   const expired = sec.events.find((e) => e.type === 'block_expired');
   const reblocked = sec.events.find((e) => e.type === 'security_block');
   console.log('evento block_expired registrato:', expired ? 'OK' : 'NO');
