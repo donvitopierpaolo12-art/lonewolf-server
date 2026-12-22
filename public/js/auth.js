@@ -117,14 +117,34 @@
   }
 
   function logout() {
-    if (logoutBusy) return Promise.resolve();
+    if (logoutBusy) return Promise.resolve(false);
     logoutBusy = true;
-    return window.LWApi.request('POST', '/api/auth/logout', { csrf: true })
-      .catch(function () { /* il server ha già invalidato: procediamo */ })
+    return Promise.resolve()
       .then(function () {
+        return window.LWApi.request('POST', '/api/auth/logout', { csrf: true });
+      })
+      .then(function (data) {
+        if (!data || data.success !== true) {
+          var error = new Error('logout non confermato dal server');
+          error.status = 0;
+          throw error;
+        }
         onSessionLost();
         logoutBusy = false;
         document.dispatchEvent(new CustomEvent('lw:logout'));
+        return true;
+      })
+      .catch(function (err) {
+        logoutBusy = false;
+        if (err && err.status === 401) {
+          onSessionLost();
+          document.dispatchEvent(new CustomEvent('lw:logout', { detail: { alreadyInvalidated: true } }));
+          return true;
+        }
+        document.dispatchEvent(new CustomEvent('lw:logout-error', {
+          detail: { status: err && err.status ? err.status : 0 }
+        }));
+        return false;
       });
   }
 

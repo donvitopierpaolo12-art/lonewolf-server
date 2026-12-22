@@ -73,6 +73,7 @@ jobs:
           node tests/ai.test.js
           node tests/aiProvider.test.js
           node tests/aiReasoningRetry.test.js
+          node tests/frontendAuth.test.js
           node tests/config.test.js
           node tests/security.test.js
           node tests/securityUnblock.test.js
@@ -111,6 +112,7 @@ jobs:
           node tests/ai.test.js
           node tests/aiProvider.test.js
           node tests/aiReasoningRetry.test.js
+          node tests/frontendAuth.test.js
           node tests/security.test.js
           node tests/securityUnblock.test.js
           node tests/hardening.test.js
