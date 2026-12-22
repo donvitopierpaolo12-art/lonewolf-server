@@ -8,15 +8,19 @@ async function poll() {
     const res = await fetch(url);
     if (res.ok) {
       console.log(`Server pronto su ${url} (${Date.now() - start}ms)`);
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
   } catch (err) {
     // non ancora pronto: si riprova
   }
+
   if (Date.now() - start > timeoutMs) {
     console.error(`Timeout: il server non ha risposto su ${url} entro ${timeoutMs}ms`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
+
   setTimeout(poll, 500);
 }
 
