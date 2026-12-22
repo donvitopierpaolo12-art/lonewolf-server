@@ -62,6 +62,7 @@ if (process.env[CHILD_FLAG] === '1') {
   };
   run()
     .then((payload) => {
+      payload.configuredTimeoutMs = providerManager.configured().map((provider) => provider.timeoutMs);
       process.stdout.write(JSON.stringify(payload));
       process.exit(0);
     })
@@ -198,6 +199,7 @@ if (process.env[CHILD_FLAG] === '1') {
       ...extra
     };
     if (opts.omitRetries) delete entry.maxRetries;
+    if (opts.omitTimeout) delete entry.timeoutMs;
     return JSON.stringify([entry]);
   }
 
@@ -535,7 +537,9 @@ if (process.env[CHILD_FLAG] === '1') {
     });
     check(
       'timeoutMs assente -> usa il timeout GLOBALE (200ms) e la richiesta viene interrotta',
-      (await counts('hang2')) === 1 && globalTimeout.result.ok === false,
+      (await counts('hang2')) === 1 &&
+        globalTimeout.result.ok === false &&
+        globalTimeout.configuredTimeoutMs[0] === 200,
       `requests=${await counts('hang2')}`
     );
     // timeoutMs valido per provider honored: 150ms su hang -> interruzione rapida.
@@ -545,7 +549,9 @@ if (process.env[CHILD_FLAG] === '1') {
     });
     check(
       'timeoutMs del provider (150ms) honored e distinto dal globale',
-      (await counts('hang2')) === 2 && provTimeout.result.ok === false
+      (await counts('hang2')) === 2 &&
+        provTimeout.result.ok === false &&
+        provTimeout.configuredTimeoutMs[0] === 150
     );
 
     console.log('--- PRECEDENZA maxRetries: PROVIDER > GLOBALE > DEFAULT (Fase 17) ---');
