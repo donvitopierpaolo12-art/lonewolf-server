@@ -68,10 +68,77 @@ function Get-FreePort {
   return $port
 }
 
-function Get-ProcessTreeIds {
-  param([int]$RootProcessId)
+function Get-CreationTicks {
+  param($Value)
 
-  $snapshot = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+  if ($null -eq $Value) {
+    return $null
+  }
+  try {
+    if ($Value -is [DateTime]) {
+      return $Value.ToUniversalTime().Ticks
+    }
+    $parsed = [DateTime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+    return $parsed.ToUniversalTime().Ticks
+  } catch {
+    return $null
+  }
+}
+
+function Get-CimProcessSnapshot {
+  return @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CommandLine, CreationDate, Name)
+}
+
+function Get-SafeCommandLine {
+  param([string]$CommandLine)
+
+  if ([string]::IsNullOrWhiteSpace($CommandLine)) {
+    return $CommandLine
+  }
+  if ($CommandLine -match '(?i)(token|key|secret|password|credential|authorization)') {
+    return '<REDACTED_SENSITIVE_COMMAND_LINE>'
+  }
+  return $CommandLine
+}
+
+function New-ProcessRecord {
+  param($Item)
+
+  $creationTicks = Get-CreationTicks $Item.CreationDate
+  $commandLine = [string]$Item.CommandLine
+  if ($null -eq $creationTicks -or [string]::IsNullOrWhiteSpace($commandLine)) {
+    throw "INCONCLUSIVE: incomplete process identity for PID $([int]$Item.ProcessId)."
+  }
+  $record = [pscustomobject]@{
+    Pid = [int]$Item.ProcessId
+    ParentPid = [int]$Item.ParentProcessId
+    CommandLine = $commandLine
+    SafeCommandLine = (Get-SafeCommandLine $commandLine)
+    CreationDate = [string]$Item.CreationDate
+    CreationTicks = $creationTicks
+    Name = [string]$Item.Name
+  }
+  return $record
+}
+
+function Get-ProcessTreeRecords {
+  param([int]$RootProcessId, [DateTime]$RootStartedAt)
+
+  $snapshot = @(Get-CimProcessSnapshot)
+  $root = $snapshot | Where-Object { [int]$_.ProcessId -eq $RootProcessId } | Select-Object -First 1
+  if ($null -eq $root) {
+    throw "INCONCLUSIVE: root process PID $RootProcessId was not found."
+  }
+  $rootRecord = New-ProcessRecord $root
+  if ($rootRecord.CommandLine -notmatch 'server[.]js') {
+    throw "INCONCLUSIVE: root process PID $RootProcessId does not identify server.js."
+  }
+  $rootStartedTicks = $RootStartedAt.ToUniversalTime().Ticks
+  if ([Math]::Abs($rootRecord.CreationTicks - $rootStartedTicks) -gt 300000000) {
+    throw "INCONCLUSIVE: root process creation time does not match PID $RootProcessId."
+  }
+
+  $records = @($rootRecord)
   $ids = @($RootProcessId)
   $changed = $true
   while ($changed) {
@@ -80,12 +147,13 @@ function Get-ProcessTreeIds {
       $processId = [int]$item.ProcessId
       $parentProcessId = [int]$item.ParentProcessId
       if ($ids -contains $parentProcessId -and $ids -notcontains $processId) {
+        $records += (New-ProcessRecord $item)
         $ids += $processId
         $changed = $true
       }
     }
   }
-  return $ids
+  return $records
 }
 
 function Read-OutputTask {
@@ -123,6 +191,116 @@ function Start-LonewolfServer {
   return [System.Diagnostics.Process]::Start($startInfo)
 }
 
+function Write-ProcessVerification {
+  param(
+    [array]$Records,
+    [string]$LogPath,
+    [array]$BaselinePids,
+    [array]$BaselineIdentities
+  )
+
+  $lines = @()
+  $failed = $false
+  $inconclusive = $false
+  try {
+    $snapshot = @(Get-CimProcessSnapshot)
+  } catch {
+    $lines += "RESULT=INCONCLUSIVE ERROR=$($_.Exception.Message)"
+    $lines | Out-File -LiteralPath $LogPath -Encoding utf8
+    $result = [pscustomobject]@{ Failed = $true; Inconclusive = $true }
+    return $result
+  }
+
+  if ($Records.Count -eq 0) {
+    $lines += 'RESULT=INCONCLUSIVE NO_PROCESS_RECORDS'
+    $failed = $true
+    $inconclusive = $true
+  }
+
+  foreach ($record in $Records) {
+    $prefix = "PID=$($record.Pid) PARENT_PID=$($record.ParentPid) COMMAND=$($record.SafeCommandLine) CREATED=$($record.CreationDate)"
+    $current = @($snapshot | Where-Object { [int]$_.ProcessId -eq $record.Pid })
+    if ($current.Count -eq 0) {
+      $lines += "$prefix RESULT=TERMINATED"
+      continue
+    }
+    if ($current.Count -gt 1) {
+      $lines += "$prefix RESULT=INCONCLUSIVE_MULTIPLE_PID_MATCHES"
+      $failed = $true
+      $inconclusive = $true
+      continue
+    }
+
+    $now = $current[0]
+    $currentTicks = Get-CreationTicks $now.CreationDate
+    $currentCommand = [string]$now.CommandLine
+    $safeCurrentCommand = Get-SafeCommandLine $currentCommand
+    if ($null -eq $currentTicks -or [string]::IsNullOrWhiteSpace($currentCommand)) {
+      $lines += "$prefix RESULT=INCONCLUSIVE_CURRENT_IDENTITY CURRENT_CREATED=$($now.CreationDate) CURRENT_COMMAND=$safeCurrentCommand"
+      $failed = $true
+      $inconclusive = $true
+      continue
+    }
+    if ($currentTicks -ne $record.CreationTicks) {
+      $testLike = $currentCommand -match 'server[.]js|wait_for_server[.]js'
+      if ($testLike) {
+        $lines += "$prefix RESULT=INCONCLUSIVE_PID_REUSE_TEST_LIKE CURRENT_CREATED=$($now.CreationDate) CURRENT_COMMAND=$safeCurrentCommand"
+        $failed = $true
+        $inconclusive = $true
+      } else {
+        $lines += "$prefix RESULT=PID_REUSED_FOREIGN CURRENT_CREATED=$($now.CreationDate) CURRENT_COMMAND=$safeCurrentCommand"
+      }
+      continue
+    }
+    if ($currentCommand -ne $record.CommandLine -or [int]$now.ParentProcessId -ne $record.ParentPid) {
+      $lines += "$prefix RESULT=INCONCLUSIVE_IDENTITY_MISMATCH CURRENT_COMMAND=$safeCurrentCommand CURRENT_PARENT_PID=$($now.ParentProcessId)"
+      $failed = $true
+      $inconclusive = $true
+    } else {
+      $lines += "$prefix RESULT=RESIDUAL"
+      $failed = $true
+    }
+  }
+
+  foreach ($item in $snapshot) {
+    $commandLine = [string]$item.CommandLine
+    if ($commandLine -notmatch 'server[.]js|wait_for_server[.]js') {
+      continue
+    }
+    $processId = [int]$item.ProcessId
+    $creationTicks = Get-CreationTicks $item.CreationDate
+    $safeCommandLine = Get-SafeCommandLine $commandLine
+    $identity = "${processId}:$creationTicks"
+    $recorded = @($Records | Where-Object { $_.Pid -eq $processId -and $_.CreationTicks -eq $creationTicks })
+    if ($recorded.Count -gt 0) {
+      continue
+    }
+    if ($null -eq $creationTicks -or [string]::IsNullOrWhiteSpace($commandLine)) {
+      $lines += "PID=$processId PARENT_PID=$($item.ParentProcessId) COMMAND=$safeCommandLine CREATED=$($item.CreationDate) RESULT=INCONCLUSIVE_CURRENT_IDENTITY"
+      $failed = $true
+      $inconclusive = $true
+      continue
+    }
+    if ($baselineIdentities -contains $identity) {
+      $lines += "PID=$processId PARENT_PID=$($item.ParentProcessId) COMMAND=$safeCommandLine CREATED=$($item.CreationDate) RESULT=PREEXISTING_NOT_TEST_CREATED"
+      continue
+    }
+    if ($baselinePids -contains $processId) {
+      $lines += "PID=$processId PARENT_PID=$($item.ParentProcessId) COMMAND=$safeCommandLine CREATED=$($item.CreationDate) RESULT=INCONCLUSIVE_PID_REUSE_TEST_LIKE"
+      $failed = $true
+      $inconclusive = $true
+    } else {
+      $lines += "PID=$processId PARENT_PID=$($item.ParentProcessId) COMMAND=$safeCommandLine CREATED=$($item.CreationDate) RESULT=INCONCLUSIVE_UNTRACKED_TEST_PROCESS"
+      $failed = $true
+      $inconclusive = $true
+    }
+  }
+
+  $lines | Out-File -LiteralPath $LogPath -Encoding utf8
+  $result = [pscustomobject]@{ Failed = $failed; Inconclusive = $inconclusive }
+  return $result
+}
+
 $detectedNodeMajor = Get-NodeMajor
 if ((@('20', '22') -notcontains $detectedNodeMajor)) {
   throw "Unsupported Node.js major version: $detectedNodeMajor. Use Node 20 or 22."
@@ -137,8 +315,6 @@ $logRoot = Join-Path $env:TEMP ("lonewolf-windows-logs-" + [guid]::NewGuid().ToS
 New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
 Write-Output "NODE_VERSION=$nodeVersion NODE_MAJOR=$NodeMajor LOG_DIR=$logRoot"
 
-$allObservedIds = @()
-
 for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
   $port = Get-FreePort
   $dataDir = Join-Path $env:TEMP ("lonewolf-windows-data-" + [guid]::NewGuid().ToString())
@@ -151,19 +327,34 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
   $serverExitCode = $null
   $forcedCleanup = $false
   $iterationError = $null
+  $iterationProcessRecords = @()
+  $baselinePids = @()
+  $baselineIdentities = @()
+  $shutdownDeadline = [DateTime]::MaxValue
   $helperStdoutPath = Join-Path $logRoot "iteration-$iteration-helper-stdout.log"
   $helperStderrPath = Join-Path $logRoot "iteration-$iteration-helper-stderr.log"
   $serverStdoutPath = Join-Path $logRoot "iteration-$iteration-server-stdout.log"
   $serverStderrPath = Join-Path $logRoot "iteration-$iteration-server-stderr.log"
+  $processVerificationPath = Join-Path $logRoot "iteration-$iteration-process-verification.log"
 
   try {
+    $baselineSnapshot = @(Get-CimProcessSnapshot)
+    $baselinePids = @($baselineSnapshot | ForEach-Object { [int]$_.ProcessId })
+    foreach ($item in $baselineSnapshot) {
+      $creationTicks = Get-CreationTicks $item.CreationDate
+      if ($null -ne $creationTicks) {
+        $baselineIdentities += "$([int]$item.ProcessId):$creationTicks"
+      }
+    }
+
     $process = Start-LonewolfServer -Port $port -DataDir $dataDir
     if ($null -eq $process) {
       throw 'Unable to start the test server process.'
     }
 
-    $treeIds = @(Get-ProcessTreeIds -RootProcessId $process.Id)
-    $allObservedIds = @($allObservedIds + $treeIds | Sort-Object -Unique)
+    $rootStartedAt = $process.StartTime
+    $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt)
+    $iterationProcessRecords = @($iterationProcessRecords + $treeRecords | Sort-Object -Property @('Pid', 'CreationTicks') -Unique)
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
 
@@ -181,9 +372,13 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
       throw 'Server exited before the graceful shutdown request.'
     }
 
-    $treeIds = @(Get-ProcessTreeIds -RootProcessId $process.Id)
-    $allObservedIds = @($allObservedIds + $treeIds | Sort-Object -Unique)
+    $rootStartedAt = $process.StartTime
+    $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt)
+    $iterationProcessRecords = @($iterationProcessRecords + $treeRecords | Sort-Object -Property @('Pid', 'CreationTicks') -Unique)
 
+    if ($shutdownDeadline -eq [DateTime]::MaxValue) {
+      $shutdownDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    }
     $process.StandardInput.WriteLine('LONEWOLF_SHUTDOWN')
     $process.StandardInput.Flush()
     if (-not $process.WaitForExit(30000)) {
@@ -197,24 +392,38 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
     $iterationError = $_.Exception.Message
   } finally {
     if ($null -ne $process) {
-      try {
-        $treeIds = @(Get-ProcessTreeIds -RootProcessId $process.Id)
-        $allObservedIds = @($allObservedIds + $treeIds | Sort-Object -Unique)
-      } catch {
-        if ($null -eq $iterationError) {
-          $iterationError = "Unable to inspect the process tree: $($_.Exception.Message)"
-        }
-      }
-
       if (-not $process.HasExited) {
+        try {
+          $rootStartedAt = $process.StartTime
+          $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt)
+          $iterationProcessRecords = @($iterationProcessRecords + $treeRecords | Sort-Object -Property @('Pid', 'CreationTicks') -Unique)
+        } catch {
+          if ($null -eq $iterationError) {
+            $iterationError = "INCONCLUSIVE: unable to refresh process tree: $($_.Exception.Message)"
+          }
+        }
+
+        if ($shutdownDeadline -eq [DateTime]::MaxValue) {
+          $shutdownDeadline = [DateTime]::UtcNow.AddSeconds(30)
+        }
         try {
           $process.StandardInput.WriteLine('LONEWOLF_SHUTDOWN')
           $process.StandardInput.Flush()
         } catch {
+          if ($null -eq $iterationError) {
+            $iterationError = "INCONCLUSIVE: unable to request shutdown: $($_.Exception.Message)"
+          }
         }
-        if (-not $process.WaitForExit(30000)) {
+        $remainingMs = [int][Math]::Max(0, ($shutdownDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if ($remainingMs -le 0 -or (-not $process.WaitForExit($remainingMs))) {
           $forcedCleanup = $true
-          $process.Kill()
+          try {
+            $process.Kill()
+          } catch {
+            if ($null -eq $iterationError) {
+              $iterationError = "INCONCLUSIVE: forced cleanup failed: $($_.Exception.Message)"
+            }
+          }
           $process.WaitForExit(5000) | Out-Null
         }
       }
@@ -252,21 +461,26 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
       }
     }
 
-    $residual = @()
-    foreach ($id in $allObservedIds) {
-      $existing = Get-Process -Id $id -ErrorAction SilentlyContinue
-      if ($null -ne $existing) {
-        $residual += $existing
+    try {
+      $verification = Write-ProcessVerification -Records $iterationProcessRecords -LogPath $processVerificationPath -BaselinePids $baselinePids -BaselineIdentities $baselineIdentities
+      if ($verification.Failed) {
+        $kind = 'RESIDUAL'
+        if ($verification.Inconclusive) {
+          $kind = 'INCONCLUSIVE'
+        }
+        $message = "$kind process verification failed; see $processVerificationPath"
+        if ($null -eq $iterationError) {
+          $iterationError = $message
+        } else {
+          $iterationError += "; $message"
+        }
       }
-    }
-    if ($residual.Count -gt 0) {
-      $details = ($residual | ForEach-Object { "PID=$($_.Id) NAME=$($_.ProcessName)" }) -join '; '
+    } catch {
       if ($null -eq $iterationError) {
-        $iterationError = "Residual test processes: $details"
-      } else {
-        $iterationError += "; residual test processes: $details"
+        $iterationError = "INCONCLUSIVE: process verification failed: $($_.Exception.Message)"
       }
     }
+
     if ($null -ne $process) {
       $process.Dispose()
     }
@@ -275,13 +489,16 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
   if ($forcedCleanup -and $null -eq $iterationError) {
     $iterationError = 'Forced cleanup was required; the iteration is not a successful graceful shutdown.'
   }
+  if ($null -ne $serverExitCode -and $serverExitCode -ne 0 -and $null -eq $iterationError) {
+    $iterationError = "Server exit code $serverExitCode"
+  }
   if ($null -ne $iterationError) {
     [Console]::Error.WriteLine("FAIL iteration ${iteration}: $iterationError")
-    [Console]::Error.WriteLine("HELPER_EXIT=$helperExitCode SERVER_EXIT=$serverExitCode FORCED_CLEANUP=$forcedCleanup LOG_DIR=$logRoot")
+    [Console]::Error.WriteLine("HELPER_EXIT=$helperExitCode SERVER_EXIT=$serverExitCode FORCED_CLEANUP=$forcedCleanup PROCESS_LOG=$processVerificationPath LOG_DIR=$logRoot")
     throw $iterationError
   }
 
-  Write-Output "PASS iteration $iteration NODE=$NodeMajor PORT=$port HELPER_EXIT=$helperExitCode SERVER_EXIT=$serverExitCode"
+  Write-Output "PASS iteration $iteration NODE=$NodeMajor PORT=$port HELPER_EXIT=$helperExitCode SERVER_EXIT=$serverExitCode PROCESS_LOG=$processVerificationPath DATA_DIR=$dataDir"
 }
 
 Write-Output "PASS: $Iterations Windows iterations completed NODE=$NodeMajor LOG_DIR=$logRoot"

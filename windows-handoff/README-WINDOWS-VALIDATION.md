@@ -4,8 +4,8 @@
 
 - Helper e risultati Linux: `PASS`.
 - Validazione reale Windows con Node 20 e Node 22: `BLOCKED`.
-- Script PowerShell/CMD: corretti e controllati staticamente; esecuzione Windows `NOT RUN` perché PowerShell non è disponibile in questa sandbox.
-- Il pacchetto non modifica `server.js` né la PR remota.
+- Script PowerShell/CMD: parser PowerShell 7 statico `PASS`; esecuzione Windows `NOT RUN` perché non è disponibile un runtime Windows in questa sandbox.
+- Il pacchetto non modifica `server.js` né il helper radice `tests/wait_for_server.js`.
 
 ## Contenuto del pacchetto
 
@@ -23,7 +23,7 @@ Hash dei file principali:
 ```text
 29be02229c709ee07bdbae1c2d1bb93f6a0eaf96fdc2879f14126963aee5a9f8  tests/wait_for_server.js
 be0ec4e2361bcf632d3c1aa075be36f1df06014af93aa527ae35a09f9a59e4d4  original/wait_for_server.pr11.js
-5260c9332dcd65524c953135003778fc62291991e76e0e3bd4fcde60def101a8  lonewolf-windows-readiness.ps1
+b524d7dde51a9985ee78d1d0857df6a0cb62092d9f21c5b9965fc67b27dcfc13  lonewolf-windows-readiness.ps1
 3e13a2c847a36f46b2b40efc1182d483fd87103c4a0a6989e9935e7b30402ad8  lonewolf-windows-readiness.cmd
 2a9dc58201e1664c36643d1bcf3c48e6d470618845da80987bee6fe87236d279  patches/wait_for_server.pr11-to-final.patch
 ```
@@ -165,21 +165,21 @@ Lo script stampa `LOG_DIR=...` e crea, per ogni iterazione:
 - `iteration-N-helper-stdout.log`;
 - `iteration-N-helper-stderr.log`;
 - `iteration-N-server-stdout.log`;
-- `iteration-N-server-stderr.log`.
+- `iteration-N-server-stderr.log`;
+- `iteration-N-process-verification.log`: PID, PID del padre, data di creazione, riga di comando redatta e risultato della verifica dell’identità.
 
-In caso di errore conservare il log principale, la directory `LOG_DIR`, gli exit code e l’output del controllo processi:
+In caso di errore conservare il log principale, la directory `LOG_DIR`, gli exit code e il file `PROCESS_LOG` stampato:
 
 ```powershell
 Get-Content ./windows-node20.log -Raw
 Get-Content ./windows-node22.log -Raw
 $code20
 $code22
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
-  Where-Object { $_.CommandLine -match 'lonewolf-server|wait_for_server|server[.]js' } |
-  Select-Object ProcessId, CommandLine, CreationDate
+$processLog = '<percorso PROCESS_LOG stampato>'
+Get-Content $processLog -Raw
 ```
 
-Il risultato atteso del controllo processi è una lista vuota per i processi creati dal test. Non terminare processi estranei; segnalare qualsiasi processo che non appartenga al test.
+Nel file `PROCESS_LOG`, `TERMINATED` e `PID_REUSED_FOREIGN` sono risultati accettabili; `RESIDUAL`, `INCONCLUSIVE_*` e processi tipici di test non tracciati devono causare fallimento. `PREEXISTING_NOT_TEST_CREATED` è informativo. Le righe di comando sono redatte per non pubblicare eventuali segreti. Non terminare processi estranei.
 
 ## 6. Ripristino del file originale PR #11
 
@@ -198,4 +198,6 @@ Non usare `git reset --hard`, `git clean` o operazioni che eliminino le modifich
 
 La validazione Windows è `PASS` solo con 20 cicli Node 20 e 20 cicli Node 22, status `online`, exit code server `0`, shutdown normale, nessun processo residuo e assenza di `UV_HANDLE_CLOSING`.
 
-Fino all’esecuzione sul PC dell’Owner lo stato resta `BLOCKED`. Il kill forzato presente nello script è riservato al cleanup dopo un’anomalia e rende sempre fallita quell’iterazione; non può produrre un `PASS`.
+Fino all’esecuzione sul PC dell’Owner lo stato resta `BLOCKED`. Il kill forzato presente nello script è riservato alla pulizia dopo un’anomalia e rende sempre fallita quell’iterazione; non può produrre un `PASS`.
+
+Le directory dati e i log temporanei nuovamente creati sono conservati per diagnostica; non vengono eliminate directory preesistenti. La race condition tra scelta della porta e avvio del server resta documentata: una collisione causa fallimento controllata, mai un `PASS`.
