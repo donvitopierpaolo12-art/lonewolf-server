@@ -1,0 +1,10 @@
+--- LOAD TEST SSE: 50 client simultanei sotto burst ---
+RSS baseline: 34MB · richieste totali: 1
+50 connessioni SSE aperte: OK
+RSS durante carico: 51MB · client SSE: 50
+burst 300 richieste in 342ms: {"200":67,"429":233}
+endpoint admin risulta reattivo anche col blocco attivo → 200 in 15ms (unblocked=true)
+RSS dopo burst: 65MB · heap: 15MB
+Eventi consegnati: 13425 (client attivi sul flusso: 50/50)
+RSS finale: 66MB · client SSE residui: 0
+filtro liveness: PASS (nessuna connessione fantasma)

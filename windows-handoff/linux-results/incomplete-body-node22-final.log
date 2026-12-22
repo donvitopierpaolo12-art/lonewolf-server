@@ -1,0 +1,9 @@
+{
+  "node": "v22.24.0",
+  "result": {
+    "code": 1,
+    "signal": null,
+    "forced": false,
+    "output": "Timeout: il server non ha risposto su http://127.0.0.1:43687/api/status entro 300ms. Ultimo errore: response body incomplete"
+  }
+}

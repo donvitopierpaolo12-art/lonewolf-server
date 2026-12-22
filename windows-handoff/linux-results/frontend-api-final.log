@@ -1,0 +1,7 @@
+  PASS  timeout remains active until the response body is consumed — /slow-body -> timeout richiesta
+  PASS  a response body arriving after session loss is discarded — sessione terminata: risposta scartata
+  PASS  successful JSON response is returned and removed from pending requests
+  PASS  HTTP 403 remains a permission error
+  PASS  HTTP 401 preserves its status and dispatches session loss
+  PASS  invalid JSON is reported as a response error, not a network failure
+RISULTATO: 6 PASS, 0 FAIL

@@ -1,0 +1,756 @@
+{
+  "available": {
+    "scenario": "available",
+    "port": 37745,
+    "ready": {
+      "code": 0,
+      "signal": null,
+      "forced": false,
+      "output": "Server pronto su http://127.0.0.1:37745/api/status (588ms)"
+    },
+    "status": {
+      "status": 200,
+      "bodyStatus": "online"
+    },
+    "statusError": null,
+    "aliveAfterReady": true,
+    "stopped": {
+      "code": 0,
+      "signal": null,
+      "forced": false
+    },
+    "nativeAssertion": false,
+    "serverStderrTail": ""
+  },
+  "unavailable": {
+    "scenario": "unavailable",
+    "port": 35307,
+    "result": {
+      "code": 1,
+      "signal": null,
+      "forced": false,
+      "output": "Timeout: il server non ha risposto su http://127.0.0.1:35307/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+    },
+    "nativeAssertion": false
+  },
+  "startupFailure": {
+    "scenario": "startupFailure",
+    "port": 43579,
+    "exited": {
+      "code": 1,
+      "signal": null,
+      "forced": false
+    },
+    "stderr": "[ERRORE] Porta 43579 già in uso: impossibile avviare il server.\n",
+    "stdout": "[AGENTI] LONEWOLF CORE & GUARD ONLINE (sessione S-0001-mxz8y2wy)\n[ORCHESTRATORE] Agenti specializzati online: analyst, developer, researcher, planner\n",
+    "nativeAssertion": false
+  },
+  "httpNotReady": {
+    "scenario": "httpNotReady",
+    "port": 42547,
+    "result": {
+      "code": 1,
+      "signal": null,
+      "forced": false,
+      "output": "Server non pronto: HTTP 503\nServer non pronto: HTTP 503\nTimeout: il server non ha risposto su http://127.0.0.1:42547/api/status entro 700ms. Ultimo errore: HTTP 503"
+    },
+    "nativeAssertion": false
+  },
+  "hangingResponse": {
+    "scenario": "hangingResponse",
+    "port": 33241,
+    "result": {
+      "code": 1,
+      "signal": null,
+      "forced": false,
+      "output": "Timeout: il server non ha risposto su http://127.0.0.1:33241/api/status entro 200ms."
+    },
+    "nativeAssertion": false
+  },
+  "repeats": {
+    "available": [
+      {
+        "scenario": "available",
+        "port": 34179,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:34179/api/status (592ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 33831,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:33831/api/status (591ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 43055,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:43055/api/status (585ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 40027,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:40027/api/status (600ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 44937,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:44937/api/status (595ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 37477,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:37477/api/status (581ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 34823,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:34823/api/status (587ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 43023,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:43023/api/status (585ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 46595,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:46595/api/status (586ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 38709,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:38709/api/status (597ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 38863,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:38863/api/status (592ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 41349,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:41349/api/status (585ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 33433,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:33433/api/status (590ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 36499,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:36499/api/status (584ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 40739,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:40739/api/status (588ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 44687,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:44687/api/status (595ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 33521,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:33521/api/status (581ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 42171,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:42171/api/status (583ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 38473,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:38473/api/status (585ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      },
+      {
+        "scenario": "available",
+        "port": 39279,
+        "ready": {
+          "code": 0,
+          "signal": null,
+          "forced": false,
+          "output": "Server pronto su http://127.0.0.1:39279/api/status (587ms)"
+        },
+        "status": {
+          "status": 200,
+          "bodyStatus": "online"
+        },
+        "statusError": null,
+        "aliveAfterReady": true,
+        "stopped": {
+          "code": 0,
+          "signal": null,
+          "forced": false
+        },
+        "nativeAssertion": false,
+        "serverStderrTail": ""
+      }
+    ],
+    "unavailable": [
+      {
+        "scenario": "unavailable",
+        "port": 37029,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:37029/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 39381,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:39381/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 38589,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:38589/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 37481,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:37481/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 42807,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:42807/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 38677,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:38677/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 36687,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:36687/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 40355,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:40355/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 34189,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:34189/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 33081,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:33081/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 45443,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:45443/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 35193,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:35193/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 45281,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:45281/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 43359,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:43359/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 44671,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:44671/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 38767,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:38767/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 38641,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:38641/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 34125,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:34125/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 36023,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:36023/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      },
+      {
+        "scenario": "unavailable",
+        "port": 43625,
+        "result": {
+          "code": 1,
+          "signal": null,
+          "forced": false,
+          "output": "Timeout: il server non ha risposto su http://127.0.0.1:43625/api/status entro 700ms. Ultimo errore: network error: fetch failed"
+        },
+        "nativeAssertion": false
+      }
+    ]
+  }
+}
