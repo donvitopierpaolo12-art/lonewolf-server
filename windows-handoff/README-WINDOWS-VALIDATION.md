@@ -23,7 +23,7 @@ Hash dei file principali:
 ```text
 29be02229c709ee07bdbae1c2d1bb93f6a0eaf96fdc2879f14126963aee5a9f8  tests/wait_for_server.js
 be0ec4e2361bcf632d3c1aa075be36f1df06014af93aa527ae35a09f9a59e4d4  original/wait_for_server.pr11.js
-b524d7dde51a9985ee78d1d0857df6a0cb62092d9f21c5b9965fc67b27dcfc13  lonewolf-windows-readiness.ps1
+3ac4dd93de213e68f4895a555920239b964239642a974bb0060fb27cab08d064  lonewolf-windows-readiness.ps1
 3e13a2c847a36f46b2b40efc1182d483fd87103c4a0a6989e9935e7b30402ad8  lonewolf-windows-readiness.cmd
 2a9dc58201e1664c36643d1bcf3c48e6d470618845da80987bee6fe87236d279  patches/wait_for_server.pr11-to-final.patch
 ```
@@ -180,6 +180,8 @@ Get-Content $processLog -Raw
 ```
 
 Nel file `PROCESS_LOG`, `TERMINATED` e `PID_REUSED_FOREIGN` sono risultati accettabili; `RESIDUAL`, `INCONCLUSIVE_*` e processi tipici di test non tracciati devono causare fallimento. `PREEXISTING_NOT_TEST_CREATED` è informativo. Le righe di comando sono redatte per non pubblicare eventuali segreti. Non terminare processi estranei.
+
+La ricostruzione dell’albero usa `KnownRecords` e verifica ogni link padre-figlio con PID, creation date e coerenza temporale. Padri mancanti, identità diverse o catene incomplete producono `INCONCLUSIVE`.
 
 ## 6. Ripristino del file originale PR #11
 

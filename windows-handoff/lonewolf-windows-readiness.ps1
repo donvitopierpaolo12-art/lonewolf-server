@@ -122,14 +122,18 @@ function New-ProcessRecord {
 }
 
 function Get-ProcessTreeRecords {
-  param([int]$RootProcessId, [DateTime]$RootStartedAt)
+  param(
+    [int]$RootProcessId,
+    [DateTime]$RootStartedAt,
+    [AllowEmptyCollection()][array]$KnownRecords = @()
+  )
 
   $snapshot = @(Get-CimProcessSnapshot)
-  $root = $snapshot | Where-Object { [int]$_.ProcessId -eq $RootProcessId } | Select-Object -First 1
-  if ($null -eq $root) {
-    throw "INCONCLUSIVE: root process PID $RootProcessId was not found."
+  $roots = @($snapshot | Where-Object { [int]$_.ProcessId -eq $RootProcessId })
+  if ($roots.Count -ne 1) {
+    throw "INCONCLUSIVE: root process PID $RootProcessId was not found exactly once."
   }
-  $rootRecord = New-ProcessRecord $root
+  $rootRecord = New-ProcessRecord $roots[0]
   if ($rootRecord.CommandLine -notmatch 'server[.]js') {
     throw "INCONCLUSIVE: root process PID $RootProcessId does not identify server.js."
   }
@@ -138,19 +142,122 @@ function Get-ProcessTreeRecords {
     throw "INCONCLUSIVE: root process creation time does not match PID $RootProcessId."
   }
 
+  $temporalToleranceTicks = 10000000
   $records = @($rootRecord)
-  $ids = @($RootProcessId)
+  foreach ($known in $KnownRecords) {
+    if ($null -eq $known -or $null -eq $known.CreationTicks -or [string]::IsNullOrWhiteSpace([string]$known.CommandLine)) {
+      throw 'INCONCLUSIVE: incomplete known process identity.'
+    }
+    if ($known.ParentPid -eq $known.Pid) {
+      throw "INCONCLUSIVE: process PID $($known.Pid) is its own parent."
+    }
+    $duplicate = @($records | Where-Object { $_.Pid -eq $known.Pid -and $_.CreationTicks -eq $known.CreationTicks })
+    if ($duplicate.Count -eq 0) {
+      $records += $known
+    }
+  }
+
+  $knownRoots = @($KnownRecords | Where-Object { $_.Pid -eq $RootProcessId })
+  if ($knownRoots.Count -gt 0) {
+    $matchingRoots = @($knownRoots | Where-Object {
+      $_.CreationTicks -eq $rootRecord.CreationTicks -and
+      $_.CommandLine -eq $rootRecord.CommandLine -and
+      $_.ParentPid -eq $rootRecord.ParentPid
+    })
+    if ($matchingRoots.Count -ne 1) {
+      throw "INCONCLUSIVE: root process PID $RootProcessId identity changed."
+    }
+  }
+
+  foreach ($known in $KnownRecords) {
+    $current = @($snapshot | Where-Object { [int]$_.ProcessId -eq $known.Pid })
+    if ($current.Count -gt 1) {
+      throw "INCONCLUSIVE: multiple current processes found for PID $($known.Pid)."
+    }
+    if ($current.Count -eq 1) {
+      $currentRecord = New-ProcessRecord $current[0]
+      if ($currentRecord.CreationTicks -ne $known.CreationTicks -or
+          $currentRecord.CommandLine -ne $known.CommandLine -or
+          $currentRecord.ParentPid -ne $known.ParentPid) {
+        throw "INCONCLUSIVE: known process PID $($known.Pid) identity mismatch."
+      }
+    }
+
+    $parentRecords = @($records | Where-Object { $_.Pid -eq $known.ParentPid })
+    if ($known.Pid -ne $RootProcessId -and $parentRecords.Count -eq 0) {
+      throw "INCONCLUSIVE: parent identity not registered for PID $($known.Pid)."
+    }
+    if ($parentRecords.Count -gt 0) {
+      $validParents = @($parentRecords | Where-Object {
+        $known.CreationTicks -ge ($_.CreationTicks - $temporalToleranceTicks)
+      })
+      if ($validParents.Count -ne 1) {
+        throw "INCONCLUSIVE: incoherent parent-child timestamps for PID $($known.Pid)."
+      }
+      $childCurrent = @($snapshot | Where-Object { [int]$_.ProcessId -eq $known.Pid })
+      $parentCurrent = @($snapshot | Where-Object { [int]$_.ProcessId -eq $known.ParentPid })
+      if ($childCurrent.Count -gt 0 -and $parentCurrent.Count -eq 0) {
+        throw "INCONCLUSIVE: parent PID $($known.ParentPid) terminated while child PID $($known.Pid) remains."
+      }
+    }
+  }
+
+  $ids = @($records | ForEach-Object { $_.Pid })
   $changed = $true
   while ($changed) {
     $changed = $false
     foreach ($item in $snapshot) {
       $processId = [int]$item.ProcessId
       $parentProcessId = [int]$item.ParentProcessId
-      if ($ids -contains $parentProcessId -and $ids -notcontains $processId) {
-        $records += (New-ProcessRecord $item)
-        $ids += $processId
-        $changed = $true
+      if ($ids -notcontains $parentProcessId) {
+        continue
       }
+      if ($processId -eq $parentProcessId) {
+        throw "INCONCLUSIVE: process PID $processId is its own parent."
+      }
+
+      $candidate = New-ProcessRecord $item
+      $existing = @($records | Where-Object { $_.Pid -eq $processId })
+      $sameCreation = @($existing | Where-Object { $_.CreationTicks -eq $candidate.CreationTicks })
+      if ($existing.Count -gt 0 -and $sameCreation.Count -eq 0) {
+        throw "INCONCLUSIVE: PID $processId changed identity within the process tree."
+      }
+
+      $currentParents = @($snapshot | Where-Object { [int]$_.ProcessId -eq $parentProcessId })
+      if ($currentParents.Count -ne 1) {
+        throw "INCONCLUSIVE: parent PID $parentProcessId is missing or ambiguous."
+      }
+      $currentParent = New-ProcessRecord $currentParents[0]
+      $registeredParents = @($records | Where-Object {
+        $_.Pid -eq $parentProcessId -and $_.CreationTicks -eq $currentParent.CreationTicks
+      })
+      if ($registeredParents.Count -ne 1) {
+        throw "INCONCLUSIVE: parent PID $parentProcessId CreationDate mismatch."
+      }
+      $registeredParent = $registeredParents[0]
+      if ($registeredParent.CommandLine -ne $currentParent.CommandLine -or
+          $registeredParent.ParentPid -ne $currentParent.ParentPid) {
+        throw "INCONCLUSIVE: parent PID $parentProcessId identity mismatch."
+      }
+      if ($candidate.CreationTicks -lt ($registeredParent.CreationTicks - $temporalToleranceTicks)) {
+        throw "INCONCLUSIVE: child PID $processId was created before parent PID $parentProcessId."
+      }
+
+      if ($existing.Count -gt 0) {
+        $same = @($existing | Where-Object {
+          $_.CreationTicks -eq $candidate.CreationTicks -and
+          $_.CommandLine -eq $candidate.CommandLine -and
+          $_.ParentPid -eq $candidate.ParentPid
+        })
+        if ($same.Count -eq 1) {
+          continue
+        }
+        throw "INCONCLUSIVE: PID $processId changed identity within the process tree."
+      }
+
+      $records += $candidate
+      $ids += $processId
+      $changed = $true
     }
   }
   return $records
@@ -353,7 +460,7 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
     }
 
     $rootStartedAt = $process.StartTime
-    $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt)
+    $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt -KnownRecords $iterationProcessRecords)
     $iterationProcessRecords = @($iterationProcessRecords + $treeRecords | Sort-Object -Property @('Pid', 'CreationTicks') -Unique)
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -373,7 +480,7 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
     }
 
     $rootStartedAt = $process.StartTime
-    $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt)
+    $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt -KnownRecords $iterationProcessRecords)
     $iterationProcessRecords = @($iterationProcessRecords + $treeRecords | Sort-Object -Property @('Pid', 'CreationTicks') -Unique)
 
     if ($shutdownDeadline -eq [DateTime]::MaxValue) {
@@ -395,7 +502,7 @@ for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
       if (-not $process.HasExited) {
         try {
           $rootStartedAt = $process.StartTime
-          $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt)
+          $treeRecords = @(Get-ProcessTreeRecords -RootProcessId $process.Id -RootStartedAt $rootStartedAt -KnownRecords $iterationProcessRecords)
           $iterationProcessRecords = @($iterationProcessRecords + $treeRecords | Sort-Object -Property @('Pid', 'CreationTicks') -Unique)
         } catch {
           if ($null -eq $iterationError) {
