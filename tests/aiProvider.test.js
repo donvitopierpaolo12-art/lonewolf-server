@@ -530,6 +530,7 @@ if (process.env[CHILD_FLAG] === '1') {
       );
     }
     // timeoutMs ASSente -> timeout globale realmente cablato (verifica comportamentale).
+    // timeoutMs ASSente: il test deve verificare il fallback sul timeout globale.
     const globalTimeout = await runChild({
       AI_REQUEST_TIMEOUT_MS: '200',
       AI_PROVIDERS: providerJson('gt', 'hang2', {}, { omitTimeout: true }),
