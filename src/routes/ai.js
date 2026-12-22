@@ -32,20 +32,25 @@ router.post('/memory/clear', requireRole('admin'), (req, res) => {
 
 router.post('/reason', requireRole('operator'), (req, res) => {
   const body = req.body || {};
-  if (!body.goal && !body.text) {
-    return res.status(400).json({ success: false, error: 'campo "goal" obbligatorio' });
-  }
-  if (typeof body.goal !== 'string' && typeof body.text !== 'string') {
+  const goalProvided = Object.prototype.hasOwnProperty.call(body, 'goal');
+  const textProvided = Object.prototype.hasOwnProperty.call(body, 'text');
+  if (goalProvided && typeof body.goal !== 'string') {
     return res.status(400).json({ success: false, error: 'campo "goal" deve essere una stringa' });
   }
-  const goal = typeof body.goal === 'string' ? body.goal : typeof body.text === 'string' ? body.text : '';
+  if (textProvided && typeof body.text !== 'string') {
+    return res.status(400).json({ success: false, error: 'campo "text" deve essere una stringa' });
+  }
+  const goal = (body.goal || body.text || '').trim();
+  if (!goal) {
+    return res.status(400).json({ success: false, error: 'campo "goal" obbligatorio' });
+  }
   if (goal.length > config.ai.goalMaxChars) {
     return res
       .status(413)
       .json({ success: false, error: `campo "goal" oltre il limite di ${config.ai.goalMaxChars} caratteri` });
   }
   ai.reason({
-    goal: body.goal || body.text,
+    goal,
     sessionId: body.sessionId,
     correction: typeof body.correction === 'string' ? body.correction : undefined
   })
