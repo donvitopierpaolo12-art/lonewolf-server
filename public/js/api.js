@@ -71,51 +71,78 @@
     var t = timeoutSignal(opts.timeoutMs);
     if (t.signal) init.signal = t.signal;
 
-    return fetch(path, init).then(function (res) {
-      t.done();
-      if (gen !== sessionGen) {
-        var es = new Error('sessione terminata: risposta scartata');
-        es.status = 0;
-        throw es;
-      }
-      if (res.status === 401) {
-        on401();
-        var e401 = new Error(path + ' -> sessione richiesta');
-        e401.status = 401;
-        throw e401;
-      }
-      if (res.status === 403) {
-        var e403 = new Error(path + ' -> permesso negato per il ruolo corrente');
-        e403.status = 403;
-        throw e403;
-      }
-      if (res.status === 429) {
-        var e429 = new Error(path + ' -> limite di richieste raggiunto, riprova più tardi');
-        e429.status = 429;
-        throw e429;
-      }
-      if (res.status >= 500) {
-        var e5 = new Error(path + ' -> errore temporaneo del SERVER');
-        e5.status = res.status;
-        throw e5;
-      }
-      if (!res.ok) {
-        var e = new Error(path + ' -> HTTP ' + res.status);
-        e.status = res.status;
-        throw e;
-      }
-      return res.json();
-    }, function (err) {
-      t.done();
-      if (err && err.name === 'AbortError') {
-        var ea = new Error(gen !== sessionGen ? 'sessione terminata: richiesta interrotta' : path + ' -> timeout richiesta');
-        ea.status = 0;
-        throw ea;
-      }
-      var en = new Error(path + ' -> SERVER non raggiungibile');
-      en.status = 0;
-      throw en;
-    });
+    return fetch(path, init)
+      .then(function (res) {
+        if (gen !== sessionGen) {
+          var es = new Error('sessione terminata: risposta scartata');
+          es.status = 0;
+          throw es;
+        }
+        if (res.status === 401) {
+          on401();
+          var e401 = new Error(path + ' -> sessione richiesta');
+          e401.status = 401;
+          throw e401;
+        }
+        if (res.status === 403) {
+          var e403 = new Error(path + ' -> permesso negato per il ruolo corrente');
+          e403.status = 403;
+          throw e403;
+        }
+        if (res.status === 429) {
+          var e429 = new Error(path + ' -> limite di richieste raggiunto, riprova più tardi');
+          e429.status = 429;
+          throw e429;
+        }
+        if (res.status >= 500) {
+          var e5 = new Error(path + ' -> errore temporaneo del SERVER');
+          e5.status = res.status;
+          throw e5;
+        }
+        if (!res.ok) {
+          var e = new Error(path + ' -> HTTP ' + res.status);
+          e.status = res.status;
+          throw e;
+        }
+        // Mantieni timeout e richiesta nel registro pending fino alla lettura
+        // completa del body: fetch() risolve agli header, non a fine body.
+        return res.json().then(function (data) {
+          // Una sessione può terminare mentre il body è in lettura. Non
+          // permettere a una risposta tardiva di ripopolare la UI protetta.
+          if (gen !== sessionGen) {
+            var stale = new Error('sessione terminata: risposta scartata');
+            stale.status = 0;
+            throw stale;
+          }
+          return data;
+        });
+      })
+      .catch(function (err) {
+        // Preserva gli errori HTTP normalizzati sopra.
+        if (err && typeof err.status === 'number') throw err;
+        if (gen !== sessionGen) {
+          var es = new Error('sessione terminata: richiesta interrotta');
+          es.status = 0;
+          throw es;
+        }
+        if (err && err.name === 'AbortError') {
+          var ea = new Error(path + ' -> timeout richiesta');
+          ea.status = 0;
+          throw ea;
+        }
+        if (err && err.name === 'SyntaxError') {
+          var ej = new Error(path + ' -> risposta JSON non valida');
+          ej.status = 502;
+          throw ej;
+        }
+        var en = new Error(path + ' -> SERVER non raggiungibile');
+        en.status = 0;
+        throw en;
+      })
+      .finally(function () {
+        // La pulizia va eseguita dopo che header e body sono stati elaborati.
+        t.done();
+      });
   }
 
   /** Compatibilità con i moduli esistenti: stesso contratto di fetchJson. */
