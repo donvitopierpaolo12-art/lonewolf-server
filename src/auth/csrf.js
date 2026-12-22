@@ -18,9 +18,10 @@ const { identityFromRequest } = require('./auth');
 //  - il token viene consegnato UNA volta nel corpo della risposta di login
 //    (mai in cookie, mai in localStorage: non e' un valore persistente);
 //  - OBBLIGATORIO su tutte le richieste MUTATIVE autenticate a cookie;
-//  - le richieste autenticate via header (x-lonewolf-admin / x-lonewolf-key)
-//    sono ESENTI: un sito cross-site non puo' forgiare header personalizzati
-//    senza approvazione CORS preflight, che il server non concede;
+//  - le richieste autenticate via header valido (x-lonewolf-admin / x-lonewolf-key)
+//    sono ESENTI: un header presente ma non valido e' rifiutato, tranne
+//    /api/security/unblock che gestisce il proprio limiter; un sito cross-site
+//    non puo' forgiare header personalizzati senza approvazione CORS preflight;
 //  - policy Origin/Referer esplicita su tutte le richieste mutanti: se
 //    presenti, devono appartenere alla allowlist (loopback locale + origini
 //    CORS configurate); assenti (client non-browser) -> consentite.
