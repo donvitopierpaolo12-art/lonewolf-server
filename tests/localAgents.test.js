@@ -263,9 +263,10 @@ registry.reset();
 
 // ================= PARTE D: HTTP E2E =================
 
-function request(port, method, reqPath, { headers = {}, body = null } = {}) {
+function request(port, method, reqPath, { headers = {}, body = null, rawBody = null } = {}) {
   return new Promise((resolve, reject) => {
-    const payload = body === null ? null : JSON.stringify(body);
+    const payload = rawBody !== null ? rawBody : body === null ? null : JSON.stringify(body);
+    const contentType = rawBody !== null ? 'application/xml' : 'application/json';
     const req = http.request(
       {
         host: '127.0.0.1',
@@ -273,9 +274,7 @@ function request(port, method, reqPath, { headers = {}, body = null } = {}) {
         method,
         path: reqPath,
         headers: {
-          ...(payload !== null
-            ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
-            : {}),
+          ...(payload !== null ? { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(payload) } : {}),
           ...headers
         }
       },
@@ -617,6 +616,89 @@ async function parteD() {
       }
     });
     check('D15 timestamp fuori finestra (10 min) -> 401', fuoriFinestra.status === 401);
+
+    const cmdXml = await request(PORTA, 'POST', '/api/agent-link/commands', {
+      headers: ADMIN,
+      body: { agentId: AGENTE, operazione: 'server.status', args: {} }
+    });
+    const comandoXml = JSON.parse(cmdXml.body).comando;
+    const tsXmlPoll = Date.now();
+    const nonceXmlPoll = crypto.randomBytes(8).toString('hex');
+    const pollXml = await request(PORTA, 'GET', '/api/agent-link/commands/poll', {
+      headers: {
+        'x-agent-id': AGENTE,
+        'x-agent-ts': String(tsXmlPoll),
+        'x-agent-nonce': nonceXmlPoll,
+        'x-agent-sign': firmaAgente(privE2E, AGENTE, tsXmlPoll, nonceXmlPoll, '')
+      }
+    });
+    check(
+      'D15a comando XML consegnato per i test di firma',
+      cmdXml.status === 200 &&
+        pollXml.status === 200 &&
+        JSON.parse(pollXml.body).comandi.some((c) => c.id === comandoXml.id && c.stato === 'delivered')
+    );
+
+    const xmlState = '<stato>running</stato>';
+    const tsXmlStateBad = Date.now();
+    const nonceXmlStateBad = crypto.randomBytes(8).toString('hex');
+    const stateXmlManomesso = await request(PORTA, 'POST', `/api/agent-link/commands/${comandoXml.id}/state`, {
+      headers: {
+        'Content-Type': 'application/xml',
+        'x-agent-id': AGENTE,
+        'x-agent-ts': String(tsXmlStateBad),
+        'x-agent-nonce': nonceXmlStateBad,
+        'x-agent-sign': firmaAgente(privE2E, AGENTE, tsXmlStateBad, nonceXmlStateBad, xmlState)
+      },
+      rawBody: '<stato>stopped</stato>'
+    });
+    check('D15b firma XML stato su body modificato -> 401', stateXmlManomesso.status === 401);
+
+    const tsXmlState = Date.now();
+    const nonceXmlState = crypto.randomBytes(8).toString('hex');
+    const stateXmlOk = await request(PORTA, 'POST', `/api/agent-link/commands/${comandoXml.id}/state`, {
+      headers: {
+        'Content-Type': 'application/xml',
+        'x-agent-id': AGENTE,
+        'x-agent-ts': String(tsXmlState),
+        'x-agent-nonce': nonceXmlState,
+        'x-agent-sign': firmaAgente(privE2E, AGENTE, tsXmlState, nonceXmlState, xmlState)
+      },
+      rawBody: xmlState
+    });
+    check('D15c retry XML stato con byte firmati -> 200', stateXmlOk.status === 200);
+
+    const xmlResult = '<ok>true</ok>';
+    const tsXmlResultBad = Date.now();
+    const nonceXmlResultBad = crypto.randomBytes(8).toString('hex');
+    const resultXmlManomesso = await request(PORTA, 'POST', `/api/agent-link/commands/${comandoXml.id}/result`, {
+      headers: {
+        'Content-Type': 'application/xml',
+        'x-agent-id': AGENTE,
+        'x-agent-ts': String(tsXmlResultBad),
+        'x-agent-nonce': nonceXmlResultBad,
+        'x-agent-sign': firmaAgente(privE2E, AGENTE, tsXmlResultBad, nonceXmlResultBad, xmlResult)
+      },
+      rawBody: '<ok>false</ok>'
+    });
+    check('D15d firma XML esito su body modificato -> 401', resultXmlManomesso.status === 401);
+
+    const tsXmlResult = Date.now();
+    const nonceXmlResult = crypto.randomBytes(8).toString('hex');
+    const resultXmlOk = await request(PORTA, 'POST', `/api/agent-link/commands/${comandoXml.id}/result`, {
+      headers: {
+        'Content-Type': 'application/xml',
+        'x-agent-id': AGENTE,
+        'x-agent-ts': String(tsXmlResult),
+        'x-agent-nonce': nonceXmlResult,
+        'x-agent-sign': firmaAgente(privE2E, AGENTE, tsXmlResult, nonceXmlResult, xmlResult)
+      },
+      rawBody: xmlResult
+    });
+    check(
+      'D15e retry XML esito con byte firmati -> executed',
+      resultXmlOk.status === 200 && JSON.parse(resultXmlOk.body).comando.stato === 'executed'
+    );
 
     // running + esito validi
     const ts5 = Date.now();
