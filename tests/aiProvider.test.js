@@ -62,9 +62,7 @@ if (process.env[CHILD_FLAG] === '1') {
   };
   run()
     .then((payload) => {
-      payload.configuredTimeoutMs = providerManager
-        .configured()
-        .map((provider) => provider.timeoutMs);
+      payload.configuredTimeoutMs = providerManager.configured().map((provider) => provider.timeoutMs);
       process.stdout.write(JSON.stringify(payload));
       process.exit(0);
     })
@@ -551,9 +549,7 @@ if (process.env[CHILD_FLAG] === '1') {
     });
     check(
       'timeoutMs del provider (150ms) honored e distinto dal globale',
-      (await counts('hang2')) === 2 &&
-        provTimeout.result.ok === false &&
-        provTimeout.configuredTimeoutMs[0] === 150
+      (await counts('hang2')) === 2 && provTimeout.result.ok === false && provTimeout.configuredTimeoutMs[0] === 150
     );
 
     console.log('--- PRECEDENZA maxRetries: PROVIDER > GLOBALE > DEFAULT (Fase 17) ---');
