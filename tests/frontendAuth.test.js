@@ -78,7 +78,12 @@ function createHarness(logout, loginMode) {
         return Promise.resolve({ role: 'viewer', absoluteExpiry: new Date(Date.now() + 60000).toISOString() });
       }
       if (method === 'POST' && requestPath === '/api/auth/login') {
-        return Promise.resolve({ success: true, role: 'admin', expiresAt: new Date(Date.now() + 60000).toISOString(), csrfToken: 'csrf-test' });
+        return Promise.resolve({
+          success: true,
+          role: 'admin',
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+          csrfToken: 'csrf-test'
+        });
       }
       if (method === 'GET' && requestPath === '/api/auth/csrf') {
         return Promise.resolve({ csrfToken: 'csrf-test' });
