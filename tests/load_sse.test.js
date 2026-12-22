@@ -1,9 +1,20 @@
+const { spawn } = require('child_process');
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
+const EXPIRY_BLOCK_MS = 1000;
+const EXPIRY_WINDOW_MS = 2000;
+const EXPIRY_MAX_REQUESTS = 10;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // R1 (FASE 5.0): gli endpoint di osservabilita' e SSE richiedono un'identita'
 // viewer. La suite usa una chiave API di test (revocabile): l'ADMIN_TOKEN non
 // e' ammesso su SSE dalla policy fail-closed (F-4.8-05).
 const VIEWER = { 'x-lonewolf-key': process.env.LW_LOAD_VIEWER_KEY || 'lw-load-viewer-TESTKEY' };
+const EXPIRY_VIEWER = { 'x-lonewolf-key': 'lw-load-viewer-TESTKEY' };
+let activeBase = BASE;
 
 let passed = 0;
 let failed = 0;
@@ -24,7 +35,7 @@ function finish() {
 }
 
 async function get(path, headers = {}) {
-  return fetch(BASE + path, { headers });
+  return fetch(activeBase + path, { headers });
 }
 
 async function getJson(path, headers = {}) {
@@ -101,7 +112,7 @@ async function main() {
       const controller = new AbortController();
       controllers.push(controller);
       streams.push(
-        fetch(BASE + '/api/events', {
+        fetch(activeBase + '/api/events', {
           signal: controller.signal,
           headers: { Accept: 'text/event-stream', ...VIEWER }
         })
@@ -169,7 +180,7 @@ async function main() {
     check('burst engaged the rate limiter', (counts[429] || 0) > 0, JSON.stringify(counts));
 
     const t0b = Date.now();
-    const unblock = await fetch(BASE + '/api/security/unblock', {
+    const unblock = await fetch(activeBase + '/api/security/unblock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' },
       body: JSON.stringify({ ip: '127.0.0.1' })
@@ -220,24 +231,90 @@ async function main() {
   finish();
 }
 
-async function expiryTest() {
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function stopExpiryServer(server) {
+  if (!server) return;
+  if (server.child.exitCode === null && server.child.signalCode === null) {
+    await new Promise((resolve) => {
+      server.child.once('exit', resolve);
+      server.child.kill('SIGKILL');
+      setTimeout(resolve, 2000).unref();
+    });
+  }
+  fs.rmSync(server.dataDir, { recursive: true, force: true });
+}
+
+async function startExpiryServer() {
+  const port = await freePort();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-load-expiry-'));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      DATA_DIR: dataDir,
+      ADMIN_TOKEN: 'lw-admin-TEST',
+      LONEWOLF_API_KEYS: JSON.stringify({ 'lw-load-viewer-TESTKEY': 'viewer' }),
+      BLOCK_DURATION_MS: String(EXPIRY_BLOCK_MS),
+      RATE_WINDOW_MS: String(EXPIRY_WINDOW_MS),
+      RATE_LIMIT_MAX: String(EXPIRY_MAX_REQUESTS)
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  const server = { child, dataDir, base: `http://127.0.0.1:${port}` };
   try {
-    const BLOCK = 4000;
-    const WINDOW = 8000;
-    for (let i = 0; i < 150; i++) await get('/api/status');
+    for (let i = 0; i < 100; i++) {
+      if (child.exitCode !== null) break;
+      try {
+        const response = await fetch(`${server.base}/api/status`);
+        if (response.status === 200) return server;
+      } catch (err) {
+        if (child.exitCode !== null) break;
+      }
+      await sleep(100);
+    }
+    throw new Error(`expiry server did not start: ${stderr.slice(0, 200)}`);
+  } catch (err) {
+    await stopExpiryServer(server);
+    throw err;
+  }
+}
+
+async function expiryTest() {
+  let server = null;
+  const previousBase = activeBase;
+  try {
+    server = await startExpiryServer();
+    activeBase = server.base;
+    for (let i = 0; i < EXPIRY_MAX_REQUESTS * 3; i++) await get('/api/status');
     let response = await get('/api/status');
     check('expiry: source is blocked', response.status === 429, `status=${response.status}`);
 
-    await sleep(BLOCK + 1500);
+    await sleep(EXPIRY_BLOCK_MS + 200);
     response = await get('/api/status');
     check('expiry: immediate re-block is enforced', response.status === 429, `status=${response.status}`);
 
-    console.log(`attesa durant window (${WINDOW}ms di quiete)...`);
-    await sleep(WINDOW + 1000);
+    console.log(`attesa durante la finestra (${EXPIRY_WINDOW_MS}ms di quiete)...`);
+    await sleep(EXPIRY_WINDOW_MS + 500);
     response = await get('/api/status');
     check('expiry: access restored after quiet window', response.status === 200, `status=${response.status}`);
 
-    const security = await getJson('/api/security', VIEWER);
+    const security = await getJson('/api/security', EXPIRY_VIEWER);
     if (!security.counters || typeof security.counters.blocksIssued !== 'number') {
       throw new Error('GET /api/security returned an invalid security schema');
     }
@@ -255,6 +332,9 @@ async function expiryTest() {
     );
   } catch (err) {
     check('expiry test completed without exception', false, err.message);
+  } finally {
+    activeBase = previousBase;
+    await stopExpiryServer(server);
   }
   finish();
 }
