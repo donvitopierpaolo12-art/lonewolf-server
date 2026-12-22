@@ -75,8 +75,9 @@ app.use(security.guard);
 app.use(tracker.middleware);
 // PROTEZIONE CSRF (Fase 3.2): policy Origin/Referer su tutte le richieste
 // mutanti + token CSRF obbligatorio per quelle autenticate a cookie (le
-// richieste via header x-lonewolf-* sono esenti: un sito cross-site non puo'
-// forgiare header personalizzati senza preflight CORS approvato).
+// richieste via header x-lonewolf-* validi sono esenti: un header presente ma
+// non valido e' rifiutato; un sito cross-site non puo' forgiare header
+// personalizzati senza preflight CORS approvato).
 app.use(csrf.middleware);
 
 // LONEWOLF WEBSITE (Ecosystem v1.0): sito statico same-origin servito dalla
