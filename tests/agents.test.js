@@ -35,6 +35,11 @@ async function main() {
     body.core.engine.includes('regole deterministiche') && body.guard.engine.includes('regole deterministiche')
   );
   check('registro GUARD ancorato alla catena (ancora esterna attiva)', body.registryAnchored === true);
+  check(
+    'CORE riceve il primo evento metriche al startup',
+    body.core.iterations > 0 && body.core.lastEvent && body.core.lastEvent.busType === 'metrics',
+    `iterazioni=${body.core.iterations}`
+  );
 
   console.log('--- 2. PERMESSI E PROTOCOLLO CONTROLLATO ---');
   check('GUARD senza permesso di contenimento', !body.guard.permissions.includes('request_containment'));
