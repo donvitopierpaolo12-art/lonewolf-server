@@ -67,6 +67,8 @@
         state.expiresAt = session.expiresAt;
         state.csrfToken = session.csrfToken;
         state.authenticated = true;
+        // La credenziale grezza serve solo al login: non conservarla nel DOM nascosto.
+        input.value = '';
         hideOverlay();
         startExpiryWatch();
         badge();
