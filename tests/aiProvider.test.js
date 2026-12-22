@@ -62,7 +62,9 @@ if (process.env[CHILD_FLAG] === '1') {
   };
   run()
     .then((payload) => {
-      payload.configuredTimeoutMs = providerManager.configured().map((provider) => provider.timeoutMs);
+      payload.configuredTimeoutMs = providerManager
+        .configured()
+        .map((provider) => provider.timeoutMs);
       process.stdout.write(JSON.stringify(payload));
       process.exit(0);
     })
