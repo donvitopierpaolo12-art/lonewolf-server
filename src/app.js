@@ -61,7 +61,10 @@ app.use(
 app.use(
   express.text({
     type: ['application/xml', 'text/xml'],
-    limit: config.security.maxPayloadBytes
+    limit: config.security.maxPayloadBytes,
+    verify: (req, res, buf) => {
+      req.rawBodyChunks = [buf];
+    }
   })
 );
 app.use(format.xmlResponseNegotiator);
