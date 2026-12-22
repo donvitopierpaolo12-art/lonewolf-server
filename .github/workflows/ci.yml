@@ -58,6 +58,9 @@ jobs:
       - name: Lint (ESLint)
         run: npx eslint .
 
+      - name: Prettier formatting diagnostic
+        run: npx prettier tests/sessions.test.js
+
       - name: Formatting check (Prettier)
         run: npx prettier --check src tests eslint.config.js
 
