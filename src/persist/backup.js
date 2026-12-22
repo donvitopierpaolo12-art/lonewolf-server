@@ -287,11 +287,16 @@ function verificaContenuto(raw) {
       findings.push('busta di backup senza firma HMAC mentre una chiave e\u2019 configurata');
       return { ok: false, verdict: 'tamper', findings, size, envelope: busta };
     }
-    const firmaAttesa = hmacDi(
-      JSON.stringify({ id: busta.id, createdAt: busta.createdAt, stateChecksum: state.checksum }),
-      config.persist.hmacKey.value
-    );
-    if (!confrontoSicuroHex(firmaAttesa, busta.hmac)) {
+    const canonicalBusta = JSON.stringify({ id: busta.id, createdAt: busta.createdAt, stateChecksum: state.checksum });
+    const firmaAttesa = hmacDi(canonicalBusta, config.persist.hmacKey.value);
+    const firmaPrecedente =
+      config.persist.hmacKeyPrevious && config.persist.hmacKeyPrevious.value
+        ? hmacDi(canonicalBusta, config.persist.hmacKeyPrevious.value)
+        : null;
+    if (
+      !confrontoSicuroHex(firmaAttesa, busta.hmac) &&
+      !(firmaPrecedente && confrontoSicuroHex(firmaPrecedente, busta.hmac))
+    ) {
       findings.push('firma HMAC della busta non valida (file scambiato, rinominato o alterato)');
       return { ok: false, verdict: 'tamper', findings, size, envelope: busta };
     }
@@ -447,8 +452,15 @@ function markerValido(marker) {
   if (!marker || marker.format !== FORMAT || !idValido(marker.id)) return false;
   if (hmacDisponibile()) {
     if (!marker.hmac) return false;
-    const atteso = hmacDi(JSON.stringify({ id: marker.id, stagedAt: marker.stagedAt }), config.persist.hmacKey.value);
-    return confrontoSicuroHex(atteso, marker.hmac);
+    const canonicalMarker = JSON.stringify({ id: marker.id, stagedAt: marker.stagedAt });
+    const atteso = hmacDi(canonicalMarker, config.persist.hmacKey.value);
+    const precedente =
+      config.persist.hmacKeyPrevious && config.persist.hmacKeyPrevious.value
+        ? hmacDi(canonicalMarker, config.persist.hmacKeyPrevious.value)
+        : null;
+    return (
+      confrontoSicuroHex(atteso, marker.hmac) || Boolean(precedente && confrontoSicuroHex(precedente, marker.hmac))
+    );
   }
   return true;
 }

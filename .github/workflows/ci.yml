@@ -45,10 +45,10 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Setup Node.js ${{ matrix.node }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: ${{ matrix.node }}
 
@@ -73,6 +73,8 @@ jobs:
           node tests/ai.test.js
           node tests/aiProvider.test.js
           node tests/aiReasoningRetry.test.js
+          node tests/frontendAuth.test.js
+          node tests/frontendApi.test.js
           node tests/config.test.js
           node tests/security.test.js
           node tests/securityUnblock.test.js
@@ -111,6 +113,8 @@ jobs:
           node tests/ai.test.js
           node tests/aiProvider.test.js
           node tests/aiReasoningRetry.test.js
+          node tests/frontendAuth.test.js
+          node tests/frontendApi.test.js
           node tests/security.test.js
           node tests/securityUnblock.test.js
           node tests/hardening.test.js
@@ -140,7 +144,7 @@ jobs:
         # del processo node, non quello di npm che non propaga il segnale al figlio.
         # URL su 127.0.0.1 (Fase 1-bis): il bind di default e' solo loopback.
         run: |
-          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" node server.js &
+          DATA_DIR="$RUNNER_TEMP/lonewolf-integration" LONEWOLF_API_KEYS='{"lw-integration-key":"viewer","lw-test-key-oper-01":"operator"}' node server.js &
           SERVER_PID=$!
           node tests/wait_for_server.js http://127.0.0.1:3000/api/status 30000
           ADMIN_TOKEN=lw-admin-TEST node tests/integration.test.js
@@ -162,7 +166,7 @@ jobs:
           ADMIN_TOKEN: lw-admin-TEST
           PORT: '3000'
         run: |
-          DATA_DIR="$RUNNER_TEMP/lonewolf-load" node server.js &
+          DATA_DIR="$RUNNER_TEMP/lonewolf-load" LONEWOLF_API_KEYS='{"lw-load-viewer-TESTKEY":"viewer"}' node server.js &
           SERVER_PID=$!
           node tests/wait_for_server.js http://127.0.0.1:3000/api/status 30000
           node tests/load_sse.test.js

@@ -447,6 +447,13 @@ const config = {
     maxLimit: strictInt('LOG_MAX_LIMIT', process.env.LOG_MAX_LIMIT, { def: 500, min: 1, max: 5000 })
   },
   ai: {
+    // Quota del campo goal AI (R4, FASE 3.8): lunghezza massima accettata da
+    // /api/ai/reason. Override via env per deployment speciali.
+    goalMaxChars: strictInt('LONEWOLF_AI_GOAL_MAX_CHARS', process.env.LONEWOLF_AI_GOAL_MAX_CHARS, {
+      def: 8000,
+      min: 100,
+      max: 100000
+    }),
     // AI_PROVIDERS: JSON array [{name,type,baseUrl,model,apiKeyEnv,timeoutMs,maxRetries,costPer1kInput,costPer1kOutput}]
     // Validata RIGOROSAMENTE (Fase 17.1): configurazione non valida -> fail-fast all'avvio.
     providers: parseProvidersEnv(process.env.AI_PROVIDERS),

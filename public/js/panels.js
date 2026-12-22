@@ -11,6 +11,7 @@
 
   function setBadge(el, ok, onText, offText) {
     if (!el) return;
+    if (window.LWAuth && !window.LWAuth._status().authenticated) return; // FASE 4.6: nessuna scrittura post-logout
     el.className = `badge ${ok ? 'badge-on' : 'badge-off'}`;
     el.textContent = ok ? onText : offText;
   }
@@ -32,11 +33,68 @@
     }
   }
 
+  // FASE 4.5: fetch centralizzato (cookie di sessione, 401→login, 403→log).
   async function fetchJson(url) {
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`${url} -> HTTP ${res.status}`);
-    return res.json();
+    return window.LWApi.fetchJson(url);
   }
+
+  // FASE 4.6: polling subordinato all'autenticazione; al termine della sessione
+  // stop immediato del polling e pulizia dei dati protetti dal DOM.
+  let pollTimer = null;
+  let panelsInFlight = false;
+
+  // FASE 4.6: il perimetro protetto è <main> (top section metrics/security/agents
+  // + tutte le .panels-grid). La 4.5 usava l'id inesistente 'panels-grid' (era
+  // una classe): fallback sul body e pulizia inefficace — corretto qui.
+  function protectedRoot() {
+    return document.querySelector('main') || document.body;
+  }
+
+  function setPanelsVisible(visible) {
+    const root = protectedRoot();
+    root.style.opacity = visible ? '1' : '0.15';
+    root.style.pointerEvents = visible ? 'auto' : 'none';
+  }
+
+  function clearPanels() {
+    const root = protectedRoot();
+    root.querySelectorAll('ul').forEach((u) => {
+      u.innerHTML = '';
+      const li = document.createElement('li');
+      li.className = 'ok';
+      li.textContent = 'Nessun dato disponibile';
+      u.appendChild(li);
+    });
+    root.querySelectorAll('.badge').forEach((b) => {
+      b.className = 'badge badge-off';
+      b.textContent = 'OFFLINE';
+    });
+    root.querySelectorAll('*').forEach((n) => {
+      if (n.tagName === 'UL' || n.tagName === 'LI' || n.classList.contains('badge')) return;
+      if (n.children.length === 0 && n.textContent && n.textContent.trim() !== '') n.textContent = '--';
+    });
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    refreshAll();
+    pollTimer = setInterval(refreshAll, POLL_MS);
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function endSession() {
+    setPanelsVisible(false);
+    stopPolling();
+    clearPanels();
+  }
+
+  document.addEventListener('lw:authenticated', () => { setPanelsVisible(true); startPolling(); });
+  document.addEventListener('lw:session-lost', endSession);
+  document.addEventListener('lw:logout', endSession);
+  setPanelsVisible(false); // nessun dato protetto mostrato prima dell'autenticazione
 
   async function refreshAi() {
     try {
@@ -117,10 +175,13 @@
     }
   }
 
-  function refreshAll() {
-    Promise.allSettled([refreshAi(), refreshOrchestrator(), refreshTools(), refreshMonitoring(), refreshGovernance()]);
+  async function refreshAll() {
+    if (panelsInFlight) return;
+    panelsInFlight = true;
+    try {
+      await Promise.allSettled([refreshAi(), refreshOrchestrator(), refreshTools(), refreshMonitoring(), refreshGovernance()]);
+    } finally {
+      panelsInFlight = false;
+    }
   }
-
-  refreshAll();
-  setInterval(refreshAll, POLL_MS);
 })();

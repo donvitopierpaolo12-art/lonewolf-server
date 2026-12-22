@@ -46,11 +46,25 @@ function check(name, condition, detail = '') {
 
 const { spawn } = require('child_process');
 const http = require('http');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function portaLibera() {
+  const probe = net.createServer();
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', resolve);
+  });
+  const port = probe.address().port;
+  await new Promise((resolve, reject) => {
+    probe.close((err) => (err ? reject(err) : resolve()));
+  });
+  return port;
+}
 
 // ================= PARTE A: MODULO (senza server) =================
 
@@ -223,8 +237,17 @@ async function avviaServer({ port, dataDir, envExtra = {} }) {
     },
     stdio: ['ignore', 'ignore', 'pipe']
   });
-  child.stderr.on('data', () => {});
+  let stderr = '';
+  let spawnError = null;
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  child.on('error', (err) => {
+    spawnError = err;
+  });
   for (let i = 0; i < 100; i += 1) {
+    if (spawnError) break;
+    if (child.exitCode !== null || child.signalCode !== null) break;
     try {
       const res = await request(port, 'GET', '/api/status');
       if (res.status === 200) return child;
@@ -233,8 +256,11 @@ async function avviaServer({ port, dataDir, envExtra = {} }) {
     }
     await sleep(100);
   }
-  child.kill('SIGKILL');
-  throw new Error(`server su porta ${port} non raggiungibile`);
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  const cause = spawnError ? spawnError.message : `exitCode=${child.exitCode}, signal=${child.signalCode}`;
+  throw new Error(
+    `server su porta ${port} non raggiungibile (${cause}); stderr=${stderr.trim().slice(-1500) || '<vuoto>'}`
+  );
 }
 
 function primoCookie(setCookieHeaders) {
@@ -263,12 +289,13 @@ const ADMIN = { 'x-lonewolf-admin': 'lw-admin-TEST' };
 
 // ================= PARTE B: LOGIN/LOGOUT E2E =================
 
-const PORTA_B = 43131;
+let PORTA_B;
 const dirB = dataDirUnico('b');
 let serverB = null;
 
 async function parteB() {
   console.log('--- B: LOGIN/LOGOUT E2E (server reale) ---');
+  PORTA_B = await portaLibera();
   serverB = await avviaServer({ port: PORTA_B, dataDir: dirB });
 
   const senzaCredenziali = await request(PORTA_B, 'POST', '/api/auth/login', { body: {} });
@@ -426,12 +453,13 @@ async function parteB() {
 
 // ================= PARTE C: TTL (inattivita' e assoluto) =================
 
-const PORTA_C = 43132;
+let PORTA_C;
 const dirC = dataDirUnico('c');
 let serverC = null;
 
 async function parteC() {
   console.log('--- C: TTL DI INATTIVITA\u2019 E TTL ASSOLUTO (SESSION_TTL_MS=3000, SESSION_IDLE_MS=1000) ---');
+  PORTA_C = await portaLibera();
   serverC = await avviaServer({
     port: PORTA_C,
     dataDir: dirC,
@@ -464,12 +492,13 @@ async function parteC() {
 
 // ================= PARTE D: LIMITE DI SESSIONI (evict) =================
 
-const PORTA_D = 43133;
+let PORTA_D;
 const dirD = dataDirUnico('d');
 let serverD = null;
 
 async function parteD() {
   console.log('--- D: MASSIMO 2 SESSIONI (SESSION_MAX=2) — EVICT DELLA PIU\u2019 VECCHIA ---');
+  PORTA_D = await portaLibera();
   serverD = await avviaServer({ port: PORTA_D, dataDir: dirD, envExtra: { SESSION_MAX: '2' } });
 
   const login1 = await request(PORTA_D, 'POST', '/api/auth/login', { body: { key: 'viewer-key-123456' } });
@@ -499,11 +528,12 @@ async function parteD() {
 
 // ================= PARTE E: RIAVVIO = INVALIDAZIONE GLOBALE =================
 
-const PORTA_E = 43134;
+let PORTA_E;
 const dirE = dataDirUnico('e');
 
 async function parteE() {
   console.log('--- E: RIAVVIO DEL PROCESSO = INVALIDAZIONE GLOBALE DELLE SESSIONI ---');
+  PORTA_E = await portaLibera();
   const env = { SESSION_TTL_MS: '3000', SESSION_IDLE_MS: '3000' };
   let server = await avviaServer({ port: PORTA_E, dataDir: dirE, envExtra: env });
   const login = await request(PORTA_E, 'POST', '/api/auth/login', { body: { key: 'viewer-key-123456' } });
@@ -531,12 +561,13 @@ async function parteE() {
 
 // ================= PARTE F: LIMITER DI LOGIN (bruteforce) =================
 
-const PORTA_F = 43135;
+let PORTA_F;
 const dirF = dataDirUnico('f');
 let serverF = null;
 
 async function parteF() {
   console.log('--- F: LIMITER DI LOGIN (AUTH_ADMIN_MAX_FAILURES=2) ---');
+  PORTA_F = await portaLibera();
   serverF = await avviaServer({
     port: PORTA_F,
     dataDir: dirF,

@@ -34,7 +34,7 @@ router.get('/time', (req, res) => {
   });
 });
 
-router.get('/metrics', (req, res) => {
+router.get('/metrics', requireRole('viewer'), (req, res) => {
   res.json({
     success: true,
     ...metrics.sample(),
@@ -42,16 +42,16 @@ router.get('/metrics', (req, res) => {
   });
 });
 
-router.get('/security', (req, res) => {
+router.get('/security', requireRole('viewer'), (req, res) => {
   res.json({
     success: true,
     ...security.snapshot()
   });
 });
 
-router.get('/events', sse.handler);
+router.get('/events', requireRole('viewer'), sse.handler);
 
-router.get('/agents', (req, res) => {
+router.get('/agents', requireRole('viewer'), (req, res) => {
   res.json({
     success: true,
     ...agents.snapshot()

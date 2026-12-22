@@ -8,9 +8,11 @@ const orchestrator = require('../agents/orchestrator');
 const alerts = require('../monitoring/alerts');
 const prometheus = require('../monitoring/prometheus');
 
+const { requireRole } = require('../auth/auth');
+
 const router = express.Router();
 
-router.get('/', (req, res) => {
+router.get('/', requireRole('viewer'), (req, res) => {
   const agentsSnap = agents.snapshot();
   const aiSnap = ai.snapshot();
   res.json({
@@ -50,12 +52,12 @@ router.get('/', (req, res) => {
   });
 });
 
-router.get('/prometheus', (req, res) => {
+router.get('/prometheus', requireRole('viewer'), (req, res) => {
   res.type('text/plain; version=0.0.4; charset=utf-8');
   res.send(prometheus.render());
 });
 
-router.get('/alerts', (req, res) => {
+router.get('/alerts', requireRole('viewer'), (req, res) => {
   res.json({ success: true, ...alerts.snapshot() });
 });
 

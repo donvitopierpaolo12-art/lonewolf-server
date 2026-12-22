@@ -5,7 +5,7 @@ const security = require('../security/security');
 
 const router = express.Router();
 
-router.get('/', (req, res) => {
+router.get('/', requireRole('viewer'), (req, res) => {
   res.json({ success: true, ...tools.snapshot() });
 });
 
