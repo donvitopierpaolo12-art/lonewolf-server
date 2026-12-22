@@ -259,10 +259,14 @@ function authenticateRaw(raw) {
   return null;
 }
 
-function identityFromRequest(req) {
+function identityFromRequest(req, options = {}) {
+  const trackUsage = options.trackUsage !== false;
   const adminHeader = String(req.get(config.auth.adminHeader) || '');
-  const adminValid = Boolean(config.adminToken) && timingSafe(adminHeader, String(config.adminToken));
-  if (adminValid) return { role: 'admin', via: 'admin_token', id: 'admin' };
+  if (adminHeader) {
+    const adminValid = Boolean(config.adminToken) && timingSafe(adminHeader, String(config.adminToken));
+    if (!adminValid) return { role: null, via: 'admin_token_invalid', id: null };
+    return { role: 'admin', via: 'admin_token', id: 'admin' };
+  }
 
   const keyHeader = String(req.get(config.auth.keyHeader) || '');
   if (keyHeader) {
@@ -275,16 +279,17 @@ function identityFromRequest(req) {
       return { role: null, via: 'api_key_revocata', id: null };
     }
     const role = keys.get(hash);
-    if (role) {
+    if (!role) return { role: null, via: 'api_key_invalid', id: null };
+    if (trackUsage) {
       const usage = keyUsage.get(hash) || { count: 0, lastAt: 0 };
       usage.count += 1;
       usage.lastAt = Date.now();
       keyUsage.set(hash, usage);
-      // FASE 4.8: keyHash completo incluso come campo INTERNO dell'identita'
-      // (mai loggato, mai in risposte): serve al registro SSE per associare lo
-      // stream alla credenziale header e chiuderla alla revoca (F-4.7-02).
-      return { role, via: 'api_key', id: `key-${hash.slice(0, 12)}`, keyHash: hash };
     }
+    // FASE 4.8: keyHash completo incluso come campo INTERNO dell'identita'
+    // (mai loggato, mai in risposte): serve al registro SSE per associare lo
+    // stream alla credenziale header e chiuderla alla revoca (F-4.7-02).
+    return { role, via: 'api_key', id: `key-${hash.slice(0, 12)}`, keyHash: hash };
   }
   // SESSIONE WEB (Fase 3.1): consultata SOLO in assenza di header di
   // autenticazione (regola esplicita: l'autenticazione via header esclude
