@@ -114,6 +114,7 @@ jobs:
           node tests/aiProvider.test.js
           node tests/aiReasoningRetry.test.js
           node tests/frontendAuth.test.js
+          node tests/frontendApi.test.js
           node tests/security.test.js
           node tests/securityUnblock.test.js
           node tests/hardening.test.js
