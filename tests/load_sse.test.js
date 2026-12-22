@@ -5,142 +5,262 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // e' ammesso su SSE dalla policy fail-closed (F-4.8-05).
 const VIEWER = { 'x-lonewolf-key': process.env.LW_LOAD_VIEWER_KEY || 'lw-load-viewer-TESTKEY' };
 
+let passed = 0;
+let failed = 0;
+
+function check(name, condition, detail = '') {
+  if (condition) {
+    passed += 1;
+    console.log(`  PASS  ${name}${detail ? ' — ' + detail : ''}`);
+  } else {
+    failed += 1;
+    console.log(`  FAIL  ${name}${detail ? ' — ' + detail : ''}`);
+  }
+}
+
+function finish() {
+  console.log(`RISULTATO: ${passed} PASS, ${failed} FAIL`);
+  process.exitCode = failed === 0 ? 0 : 1;
+}
+
 async function get(path, headers = {}) {
   return fetch(BASE + path, { headers });
 }
 
-async function main() {
-  console.log('--- LOAD TEST SSE: 50 client simultanei sotto burst ---');
-  const base = await (await get('/api/metrics', VIEWER)).json();
-  console.log(
-    `RSS baseline: ${Math.round(base.process.rssBytes / 1048576)}MB · richieste totali: ${base.requests.total}`
-  );
-
-  const controllers = [];
-  const streams = [];
-  for (let i = 0; i < 50; i++) {
-    const c = new AbortController();
-    controllers.push(c);
-    streams.push(
-      fetch(BASE + '/api/events', { signal: c.signal, headers: { Accept: 'text/event-stream', ...VIEWER } })
-    );
+async function getJson(path, headers = {}) {
+  const response = await get(path, headers);
+  const text = await response.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`GET ${path} returned non-JSON response (HTTP ${response.status})`);
   }
-  const responses = await Promise.all(streams);
-  const allOk = responses.every((r) => r.status === 200);
-  console.log('50 connessioni SSE aperte:', allOk ? 'OK' : 'FAIL');
+  if (response.status !== 200) {
+    throw new Error(`GET ${path} returned HTTP ${response.status}: ${text.slice(0, 200)}`);
+  }
+  return body;
+}
 
-  const readers = responses.map((r) => r.body.getReader());
-  const decoders = readers.map(() => new TextDecoder());
-  const counters = readers.map(() => 0);
-  const done = readers.map(() => false);
+async function getMetrics() {
+  const body = await getJson('/api/metrics', VIEWER);
+  if (
+    !body ||
+    body.success !== true ||
+    !body.process ||
+    typeof body.process.rssBytes !== 'number' ||
+    typeof body.process.heapUsedBytes !== 'number' ||
+    !body.requests ||
+    typeof body.requests.total !== 'number' ||
+    typeof body.sseClients !== 'number'
+  ) {
+    throw new Error('GET /api/metrics returned an invalid metrics schema');
+  }
+  return body;
+}
 
-  // Le letture per-client partono in background e popolano `counters`; non serve conservare il task.
-  (async () => {
-    for (let i = 0; i < readers.length; i++) {
-      (async () => {
-        while (!done[i]) {
-          try {
-            const { value, done: d } = await readers[i].read();
-            if (d) break;
-            const text = decoders[i].decode(value, { stream: true });
-            counters[i] += text.split('\n\n').length - 1;
-          } catch (e) {
-            break;
-          }
-        }
-      })();
+async function waitForSseClients(expected, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let metrics = await getMetrics();
+  while (metrics.sseClients !== expected && Date.now() < deadline) {
+    await sleep(100);
+    metrics = await getMetrics();
+  }
+  return metrics;
+}
+
+async function main() {
+  const controllers = [];
+  const readers = [];
+  const readTasks = [];
+  const readErrors = [];
+  let aborting = false;
+
+  const cleanup = async () => {
+    aborting = true;
+    controllers.forEach((controller) => controller.abort());
+    await Promise.allSettled(
+      readers.map((reader) =>
+        Promise.resolve()
+          .then(() => reader.cancel())
+          .catch(() => {})
+      )
+    );
+    await Promise.allSettled(readTasks);
+  };
+
+  try {
+    console.log('--- LOAD TEST SSE: 50 client simultanei sotto burst ---');
+    const base = await getMetrics();
+    console.log(
+      `RSS baseline: ${Math.round(base.process.rssBytes / 1048576)}MB · richieste totali: ${base.requests.total}`
+    );
+
+    const streams = [];
+    for (let i = 0; i < 50; i++) {
+      const controller = new AbortController();
+      controllers.push(controller);
+      streams.push(
+        fetch(BASE + '/api/events', {
+          signal: controller.signal,
+          headers: { Accept: 'text/event-stream', ...VIEWER }
+        })
+      );
     }
-  })();
+    const settled = await Promise.allSettled(streams);
+    const responses = settled.map((entry) => (entry.status === 'fulfilled' ? entry.value : null));
+    const fetchFailures = settled.filter((entry) => entry.status === 'rejected');
+    const allOk =
+      fetchFailures.length === 0 &&
+      responses.every(
+        (response) =>
+          response &&
+          response.status === 200 &&
+          response.body &&
+          String(response.headers.get('content-type') || '').includes('text/event-stream')
+      );
+    check('50 SSE connections opened with valid responses', allOk, `fetchFailures=${fetchFailures.length}`);
+    if (!allOk) throw new Error('one or more SSE connections could not be opened');
 
-  await sleep(1500);
-  const mid = await (await get('/api/metrics', VIEWER)).json();
-  console.log(`RSS durante carico: ${Math.round(mid.process.rssBytes / 1048576)}MB · client SSE: ${mid.sseClients}`);
+    const decoders = responses.map(() => new TextDecoder());
+    const counters = responses.map(() => 0);
+    const buffers = responses.map(() => '');
+    for (let i = 0; i < responses.length; i++) {
+      const reader = responses[i].body.getReader();
+      readers.push(reader);
+      readTasks.push(
+        (async () => {
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffers[i] += decoders[i].decode(value, { stream: true });
+              const parts = buffers[i].split('\n\n');
+              buffers[i] = parts.pop();
+              counters[i] += parts.length;
+            }
+          } catch (err) {
+            if (!aborting) readErrors.push(err);
+          }
+        })()
+      );
+    }
 
-  const t0 = Date.now();
-  const burst = [];
-  for (let i = 0; i < 300; i++) burst.push(get('/api/status').then((r) => r.status));
-  const statuses = await Promise.all(burst);
-  const burstMs = Date.now() - t0;
-  const counts = statuses.reduce((m, s) => {
-    m[s] = (m[s] || 0) + 1;
-    return m;
-  }, {});
-  console.log(`burst 300 richieste in ${burstMs}ms:`, JSON.stringify(counts));
+    await sleep(1500);
+    const mid = await waitForSseClients(50);
+    console.log(`RSS during load: ${Math.round(mid.process.rssBytes / 1048576)}MB · client SSE: ${mid.sseClients}`);
+    check('server registers all 50 SSE clients', mid.sseClients === 50, `sseClients=${mid.sseClients}`);
+    check(
+      'SSE readers received events',
+      counters.some((count) => count > 0)
+    );
 
-  const t0b = Date.now();
-  const un = await fetch(BASE + '/api/security/unblock', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' },
-    body: JSON.stringify({ ip: '127.0.0.1' })
-  });
-  const unMs = Date.now() - t0b;
-  const unBody = await un.json();
-  console.log(
-    `endpoint admin risulta reattivo anche col blocco attivo → ${un.status} in ${unMs}ms (unblocked=${unBody.unblocked})`
-  );
+    const t0 = Date.now();
+    const burst = [];
+    for (let i = 0; i < 300; i++) burst.push(get('/api/status').then((response) => response.status));
+    const statuses = await Promise.all(burst);
+    const burstMs = Date.now() - t0;
+    const counts = statuses.reduce((map, status) => {
+      map[status] = (map[status] || 0) + 1;
+      return map;
+    }, {});
+    console.log(`burst 300 requests in ${burstMs}ms:`, JSON.stringify(counts));
+    check('burst returned 300 HTTP statuses', statuses.length === 300);
+    check('burst engaged the rate limiter', (counts[429] || 0) > 0, JSON.stringify(counts));
 
-  const after = await (await get('/api/metrics', VIEWER)).json();
-  console.log(
-    `RSS dopo burst: ${Math.round(after.process.rssBytes / 1048576)}MB · heap: ${Math.round(after.process.heapUsedBytes / 1048576)}MB`
-  );
+    const t0b = Date.now();
+    const unblock = await fetch(BASE + '/api/security/unblock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' },
+      body: JSON.stringify({ ip: '127.0.0.1' })
+    });
+    const unblockText = await unblock.text();
+    let unblockBody = null;
+    try {
+      unblockBody = JSON.parse(unblockText);
+    } catch (err) {
+      unblockBody = null;
+    }
+    const unMs = Date.now() - t0b;
+    const unblockOk =
+      unblock.status === 200 &&
+      unblockBody &&
+      unblockBody.success === true &&
+      typeof unblockBody.unblocked === 'boolean';
+    check('admin unblock returned a valid response', unblockOk, `status=${unblock.status} in ${unMs}ms`);
+    if (!unblockOk) throw new Error(`admin unblock failed: HTTP ${unblock.status}`);
+    console.log(`endpoint admin reattivo anche col blocco attivo → ${unblock.status} in ${unMs}ms`);
 
-  await sleep(2000);
-  controllers.forEach((c) => c.abort());
-  await sleep(2500);
+    const after = await getMetrics();
+    console.log(
+      `RSS after burst: ${Math.round(after.process.rssBytes / 1048576)}MB · heap: ${Math.round(after.process.heapUsedBytes / 1048576)}MB`
+    );
 
-  let totalEvents = 0;
-  let activeClients = 0;
-  counters.forEach((c, i) => {
-    if (c > 1) activeClients += 1;
-    totalEvents += c;
-  });
+    await cleanup();
+    check('SSE readers completed without unexpected errors', readErrors.length === 0, `${readErrors.length} errors`);
 
-  const final = await (await get('/api/metrics', VIEWER)).json();
-  console.log(`Eventi consegnati: ${totalEvents} (client attivi sul flusso: ${activeClients}/50)`);
-  console.log(
-    `RSS finale: ${Math.round(final.process.rssBytes / 1048576)}MB · client SSE residui: ${final.sseClients}`
-  );
+    let totalEvents = 0;
+    let activeClients = 0;
+    counters.forEach((count) => {
+      if (count > 0) activeClients += 1;
+      totalEvents += count;
+    });
+    check('SSE events delivered to connected clients', totalEvents > 0 && activeClients > 0, `${totalEvents} events`);
 
-  console.log('filtro liveness:', final.sseClients === 0 ? 'PASS (nessuna connessione fantasma)' : 'FAIL');
-  process.exit(0);
+    const final = await waitForSseClients(0, 10000);
+    console.log(
+      `RSS final: ${Math.round(final.process.rssBytes / 1048576)}MB · client SSE residui: ${final.sseClients}`
+    );
+    check('final SSE client count is zero', final.sseClients === 0, `sseClients=${final.sseClients}`);
+  } catch (err) {
+    check('load test completed without exception', false, err.message);
+  } finally {
+    await cleanup();
+  }
+  finish();
 }
 
 async function expiryTest() {
-  const BLOCK = 4000;
-  const WINDOW = 8000;
-  for (let i = 0; i < 150; i++) await get('/api/status');
-  let r = await get('/api/status');
-  console.log('durante blocco:', r.status === 429 ? '429 OK' : 'FAIL ' + r.status);
+  try {
+    const BLOCK = 4000;
+    const WINDOW = 8000;
+    for (let i = 0; i < 150; i++) await get('/api/status');
+    let response = await get('/api/status');
+    check('expiry: source is blocked', response.status === 429, `status=${response.status}`);
 
-  await sleep(BLOCK + 1500);
-  r = await get('/api/status');
-  console.log(
-    'scaduto il blocco, richieste ancora sopra soglia:',
-    r.status === 429 ? '429 OK (ri-blocco immediato atteso)' : 'INATTESO ' + r.status
-  );
+    await sleep(BLOCK + 1500);
+    response = await get('/api/status');
+    check('expiry: immediate re-block is enforced', response.status === 429, `status=${response.status}`);
 
-  console.log(`attesa drano finestra (${WINDOW}ms di quiete)...`);
-  await sleep(WINDOW + 1000);
-  r = await get('/api/status');
-  console.log('dopo quiete:', r.status === 200 ? '200 OK (riabilitazione automatica)' : 'FAIL ' + r.status);
+    console.log(`attesa durant window (${WINDOW}ms di quiete)...`);
+    await sleep(WINDOW + 1000);
+    response = await get('/api/status');
+    check('expiry: access restored after quiet window', response.status === 200, `status=${response.status}`);
 
-  const sec = await (await get('/api/security', VIEWER)).json();
-  const expired = sec.events.find((e) => e.type === 'block_expired');
-  const reblocked = sec.events.find((e) => e.type === 'security_block');
-  console.log('evento block_expired registrato:', expired ? 'OK' : 'NO');
-  console.log(
-    'contatori: blocchi emessi =',
-    sec.counters.blocksIssued,
-    '· richieste bloccate =',
-    sec.counters.blockedRequests,
-    '· sorgenti attive =',
-    sec.counters.activeBlocks
-  );
-  console.log(reblocked ? 'ri-blocco registrato: OK' : 'ri-blocco non registrato (throttle 500ms o assente)');
+    const security = await getJson('/api/security', VIEWER);
+    if (!security.counters || typeof security.counters.blocksIssued !== 'number') {
+      throw new Error('GET /api/security returned an invalid security schema');
+    }
+    const expired = Array.isArray(security.events)
+      ? security.events.find((event) => event.type === 'block_expired')
+      : null;
+    check('expiry: block_expired event recorded', Boolean(expired));
+    console.log(
+      'contatori: blocchi emessi =',
+      security.counters.blocksIssued,
+      '· richieste bloccate =',
+      security.counters.blockedRequests,
+      '· sorgenti attive =',
+      security.counters.activeBlocks
+    );
+  } catch (err) {
+    check('expiry test completed without exception', false, err.message);
+  }
+  finish();
 }
 
-if (process.argv[2] === 'expiry') {
-  expiryTest();
-} else {
-  main();
-}
+const test = process.argv[2] === 'expiry' ? expiryTest : main;
+test().catch((err) => {
+  check('test harness completed without exception', false, err.message);
+  finish();
+});
