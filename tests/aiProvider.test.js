@@ -62,6 +62,7 @@ if (process.env[CHILD_FLAG] === '1') {
   };
   run()
     .then((payload) => {
+      payload.configuredTimeoutMs = providerManager.configured().map((provider) => provider.timeoutMs);
       process.stdout.write(JSON.stringify(payload));
       process.exit(0);
     })
@@ -180,6 +181,8 @@ if (process.env[CHILD_FLAG] === '1') {
     }
   });
 
+  // 1500ms evita falsi timeout sul primo fetch a freddo in Windows/Node 22.
+  // Gli scenari di timeout restano espliciti e indipendenti (200ms/150ms sotto).
   function providerJson(name, scenario, extra = {}, opts = {}) {
     // AI_PROVIDERS e' un JSON ARRAY di provider. opts.omitRetries: true per
     // NON impostare maxRetries a livello provider (test di precedenza).
@@ -189,13 +192,14 @@ if (process.env[CHILD_FLAG] === '1') {
       baseUrl: `http://127.0.0.1:${mockPort}/mock/${scenario}`,
       model: 'mock-model',
       apiKeyEnv: 'LONEWOLF_MOCK_KEY',
-      timeoutMs: 400,
+      timeoutMs: 1500,
       maxRetries: 0,
       costPer1kInput: 0.5,
       costPer1kOutput: 1,
       ...extra
     };
     if (opts.omitRetries) delete entry.maxRetries;
+    if (opts.omitTimeout) delete entry.timeoutMs;
     return JSON.stringify([entry]);
   }
 
@@ -526,6 +530,7 @@ if (process.env[CHILD_FLAG] === '1') {
       );
     }
     // timeoutMs ASSente -> timeout globale realmente cablato (verifica comportamentale).
+    // timeoutMs ASSente: il test deve verificare il fallback sul timeout globale.
     const globalTimeout = await runChild({
       AI_REQUEST_TIMEOUT_MS: '200',
       AI_PROVIDERS: providerJson('gt', 'hang2', {}, { omitTimeout: true }),
@@ -533,7 +538,9 @@ if (process.env[CHILD_FLAG] === '1') {
     });
     check(
       'timeoutMs assente -> usa il timeout GLOBALE (200ms) e la richiesta viene interrotta',
-      (await counts('hang2')) === 1 && globalTimeout.result.ok === false,
+      (await counts('hang2')) === 1 &&
+        globalTimeout.result.ok === false &&
+        globalTimeout.configuredTimeoutMs[0] === 200,
       `requests=${await counts('hang2')}`
     );
     // timeoutMs valido per provider honored: 150ms su hang -> interruzione rapida.
@@ -543,7 +550,7 @@ if (process.env[CHILD_FLAG] === '1') {
     });
     check(
       'timeoutMs del provider (150ms) honored e distinto dal globale',
-      (await counts('hang2')) === 2 && provTimeout.result.ok === false
+      (await counts('hang2')) === 2 && provTimeout.result.ok === false && provTimeout.configuredTimeoutMs[0] === 150
     );
 
     console.log('--- PRECEDENZA maxRetries: PROVIDER > GLOBALE > DEFAULT (Fase 17) ---');
