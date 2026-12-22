@@ -16,7 +16,10 @@ function middleware(req, res, next) {
         res.setHeader('Access-Control-Allow-Origin', requestOrigin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-lonewolf-admin, x-lonewolf-key');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, x-lonewolf-admin, x-lonewolf-key, x-lonewolf-csrf'
+        );
         res.setHeader('Access-Control-Max-Age', '600');
       }
     }
