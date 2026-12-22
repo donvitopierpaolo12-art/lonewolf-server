@@ -23,7 +23,7 @@ Hash dei file principali:
 ```text
 29be02229c709ee07bdbae1c2d1bb93f6a0eaf96fdc2879f14126963aee5a9f8  tests/wait_for_server.js
 be0ec4e2361bcf632d3c1aa075be36f1df06014af93aa527ae35a09f9a59e4d4  original/wait_for_server.pr11.js
-3ac4dd93de213e68f4895a555920239b964239642a974bb0060fb27cab08d064  lonewolf-windows-readiness.ps1
+37a3342af7c4a67b32074385e8734b5136408652b35d0008578d80bd1a5ad6fc  lonewolf-windows-readiness.ps1
 3e13a2c847a36f46b2b40efc1182d483fd87103c4a0a6989e9935e7b30402ad8  lonewolf-windows-readiness.cmd
 2a9dc58201e1664c36643d1bcf3c48e6d470618845da80987bee6fe87236d279  patches/wait_for_server.pr11-to-final.patch
 ```
@@ -181,7 +181,7 @@ Get-Content $processLog -Raw
 
 Nel file `PROCESS_LOG`, `TERMINATED` e `PID_REUSED_FOREIGN` sono risultati accettabili; `RESIDUAL`, `INCONCLUSIVE_*` e processi tipici di test non tracciati devono causare fallimento. `PREEXISTING_NOT_TEST_CREATED` è informativo. Le righe di comando sono redatte per non pubblicare eventuali segreti. Non terminare processi estranei.
 
-La ricostruzione dell’albero usa `KnownRecords` e verifica ogni link padre-figlio con PID, creation date e coerenza temporale. Padri mancanti, identità diverse o catene incomplete producono `INCONCLUSIVE`.
+La ricostruzione dell’albero usa `KnownRecords` e verifica ogni link padre-figlio con PID, `CreationDate`, command line e `ParentProcessId`. Il timestamp del figlio deve essere strettamente successivo a quello del padre: nessun link con timestamp precedente o identico è accettato. I timestamp identici o non interpretabili producono `INCONCLUSIVE`, perché il formato CIM `DATETIME` prevede sei cifre frazionarie ma non garantisce la risoluzione effettiva del provider. Padri mancanti, identità ambigue, catene incomplete o cicliche producono `INCONCLUSIVE`; nessuna tolleranza temporale rende valida una relazione impossibile.
 
 ## 6. Ripristino del file originale PR #11
 

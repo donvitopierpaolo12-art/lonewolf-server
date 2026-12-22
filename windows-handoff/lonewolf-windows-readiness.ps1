@@ -142,19 +142,33 @@ function Get-ProcessTreeRecords {
     throw "INCONCLUSIVE: root process creation time does not match PID $RootProcessId."
   }
 
-  $temporalToleranceTicks = 10000000
   $records = @($rootRecord)
   foreach ($known in $KnownRecords) {
-    if ($null -eq $known -or $null -eq $known.CreationTicks -or [string]::IsNullOrWhiteSpace([string]$known.CommandLine)) {
+    if ($null -eq $known -or $null -eq $known.Pid -or $null -eq $known.ParentPid -or
+        $null -eq $known.CreationTicks -or [string]::IsNullOrWhiteSpace([string]$known.CommandLine)) {
+      throw 'INCONCLUSIVE: incomplete known process identity.'
+    }
+    try {
+      [void][long]$known.CreationTicks
+    } catch {
       throw 'INCONCLUSIVE: incomplete known process identity.'
     }
     if ($known.ParentPid -eq $known.Pid) {
       throw "INCONCLUSIVE: process PID $($known.Pid) is its own parent."
     }
-    $duplicate = @($records | Where-Object { $_.Pid -eq $known.Pid -and $_.CreationTicks -eq $known.CreationTicks })
-    if ($duplicate.Count -eq 0) {
-      $records += $known
+    $samePid = @($records | Where-Object { $_.Pid -eq $known.Pid })
+    if ($samePid.Count -gt 0) {
+      $sameIdentity = @($samePid | Where-Object {
+        $_.CreationTicks -eq $known.CreationTicks -and
+        $_.CommandLine -eq $known.CommandLine -and
+        $_.ParentPid -eq $known.ParentPid
+      })
+      if ($samePid.Count -ne 1 -or $sameIdentity.Count -ne 1) {
+        throw "INCONCLUSIVE: ambiguous process identity for PID $($known.Pid)."
+      }
+      continue
     }
+    $records += $known
   }
 
   $knownRoots = @($KnownRecords | Where-Object { $_.Pid -eq $RootProcessId })
@@ -188,11 +202,15 @@ function Get-ProcessTreeRecords {
       throw "INCONCLUSIVE: parent identity not registered for PID $($known.Pid)."
     }
     if ($parentRecords.Count -gt 0) {
-      $validParents = @($parentRecords | Where-Object {
-        $known.CreationTicks -ge ($_.CreationTicks - $temporalToleranceTicks)
-      })
-      if ($validParents.Count -ne 1) {
-        throw "INCONCLUSIVE: incoherent parent-child timestamps for PID $($known.Pid)."
+      if ($parentRecords.Count -ne 1) {
+        throw "INCONCLUSIVE: ambiguous parent identity for PID $($known.Pid)."
+      }
+      $knownParent = $parentRecords[0]
+      if ($known.CreationTicks -lt $knownParent.CreationTicks) {
+        throw "INCONCLUSIVE: child PID $($known.Pid) was created before parent PID $($known.ParentPid)."
+      }
+      if ($known.CreationTicks -eq $knownParent.CreationTicks) {
+        throw "INCONCLUSIVE: child PID $($known.Pid) and parent PID $($known.ParentPid) have identical CreationDate; temporal order cannot be established."
       }
       $childCurrent = @($snapshot | Where-Object { [int]$_.ProcessId -eq $known.Pid })
       $parentCurrent = @($snapshot | Where-Object { [int]$_.ProcessId -eq $known.ParentPid })
@@ -239,8 +257,11 @@ function Get-ProcessTreeRecords {
           $registeredParent.ParentPid -ne $currentParent.ParentPid) {
         throw "INCONCLUSIVE: parent PID $parentProcessId identity mismatch."
       }
-      if ($candidate.CreationTicks -lt ($registeredParent.CreationTicks - $temporalToleranceTicks)) {
+      if ($candidate.CreationTicks -lt $registeredParent.CreationTicks) {
         throw "INCONCLUSIVE: child PID $processId was created before parent PID $parentProcessId."
+      }
+      if ($candidate.CreationTicks -eq $registeredParent.CreationTicks) {
+        throw "INCONCLUSIVE: child PID $processId and parent PID $parentProcessId have identical CreationDate; temporal order cannot be established."
       }
 
       if ($existing.Count -gt 0) {
@@ -260,6 +281,43 @@ function Get-ProcessTreeRecords {
       $changed = $true
     }
   }
+
+  $recordsByPid = @{}
+  foreach ($record in $records) {
+    $recordPid = [int]$record.Pid
+    if ($recordsByPid.ContainsKey($recordPid)) {
+      $previous = $recordsByPid[$recordPid]
+      if ($previous.CreationTicks -ne $record.CreationTicks -or
+          $previous.CommandLine -ne $record.CommandLine -or
+          $previous.ParentPid -ne $record.ParentPid) {
+        throw "INCONCLUSIVE: ambiguous process identity for PID $recordPid."
+      }
+      continue
+    }
+    $recordsByPid[$recordPid] = $record
+  }
+
+  foreach ($record in $recordsByPid.Values) {
+    $chain = @{}
+    $current = $record
+    while ($true) {
+      $currentPid = [int]$current.Pid
+      if ($chain.ContainsKey($currentPid)) {
+        throw "INCONCLUSIVE: cyclic process tree involving PID $currentPid."
+      }
+      $chain[$currentPid] = $true
+      $parentPid = [int]$current.ParentPid
+      if ($recordsByPid.ContainsKey($parentPid)) {
+        $current = $recordsByPid[$parentPid]
+        continue
+      }
+      if ($currentPid -ne $RootProcessId) {
+        throw "INCONCLUSIVE: parent identity not registered for PID $currentPid."
+      }
+      break
+    }
+  }
+
   return $records
 }
 
