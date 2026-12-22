@@ -17,7 +17,7 @@ function check(name, condition, detail = '') {
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'auth.js'), 'utf8');
 
-function createHarness(logout) {
+function createHarness(logout, loginMode) {
   const listeners = new Map();
   const events = [];
   const element = () => ({
@@ -26,10 +26,10 @@ function createHarness(logout) {
     disabled: false,
     textContent: '',
     innerHTML: '',
-    addEventListener() {}
+    listeners: {},
+    addEventListener(type, listener) { this.listeners[type] = listener; }
   });
   const elements = {
-    'lw-auth-overlay': element(),
     'lw-auth-form': element(),
     'lw-auth-key': element(),
     'lw-auth-submit': element(),
@@ -38,7 +38,7 @@ function createHarness(logout) {
   };
   const document = {
     readyState: 'loading',
-    body: { appendChild() {} },
+    body: { appendChild(node) { if (node && node.id) elements[node.id] = node; } },
     getElementById(id) {
       return elements[id] || null;
     },
@@ -74,7 +74,11 @@ function createHarness(logout) {
   window.LWApi = {
     request(method, requestPath) {
       if (method === 'GET' && requestPath === '/api/auth/session') {
+        if (loginMode) return Promise.reject(new Error('session missing'));
         return Promise.resolve({ role: 'viewer', absoluteExpiry: new Date(Date.now() + 60000).toISOString() });
+      }
+      if (method === 'POST' && requestPath === '/api/auth/login') {
+        return Promise.resolve({ success: true, role: 'admin', expiresAt: new Date(Date.now() + 60000).toISOString(), csrfToken: 'csrf-test' });
       }
       if (method === 'GET' && requestPath === '/api/auth/csrf') {
         return Promise.resolve({ csrfToken: 'csrf-test' });
@@ -86,7 +90,7 @@ function createHarness(logout) {
     }
   };
   vm.runInNewContext(source, context, { filename: 'public/js/auth.js' });
-  return { window, events };
+  return { window, events, elements };
 }
 
 async function scenario(logout, verify) {
@@ -97,6 +101,20 @@ async function scenario(logout, verify) {
 }
 
 async function main() {
+  const loginHarness = createHarness(() => Promise.resolve({ success: true }), true);
+  await loginHarness.window.LWAuth.init();
+  const loginInput = loginHarness.elements['lw-auth-key'];
+  loginInput.value = 'secret-key-test';
+  const submit = loginHarness.elements['lw-auth-form'].listeners.submit;
+  if (typeof submit === 'function') {
+    submit({ preventDefault() {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  check(
+    'login: credenziale rimossa dal campo dopo autenticazione riuscita',
+    loginInput.value === '' && loginHarness.window.LWAuth._status().authenticated === true
+  );
+
   await scenario(
     () => Promise.resolve({ success: true }),
     (result, harness) => {
