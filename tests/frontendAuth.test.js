@@ -27,7 +27,9 @@ function createHarness(logout, loginMode) {
     textContent: '',
     innerHTML: '',
     listeners: {},
-    addEventListener(type, listener) { this.listeners[type] = listener; }
+    addEventListener(type, listener) {
+      this.listeners[type] = listener;
+    }
   });
   const elements = {
     'lw-auth-form': element(),
@@ -38,7 +40,11 @@ function createHarness(logout, loginMode) {
   };
   const document = {
     readyState: 'loading',
-    body: { appendChild(node) { if (node && node.id) elements[node.id] = node; } },
+    body: {
+      appendChild(node) {
+        if (node && node.id) elements[node.id] = node;
+      }
+    },
     getElementById(id) {
       return elements[id] || null;
     },
