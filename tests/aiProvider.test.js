@@ -180,6 +180,8 @@ if (process.env[CHILD_FLAG] === '1') {
     }
   });
 
+  // 1500ms evita falsi timeout sul primo fetch a freddo in Windows/Node 22.
+  // Gli scenari di timeout restano espliciti e indipendenti (200ms/150ms sotto).
   function providerJson(name, scenario, extra = {}, opts = {}) {
     // AI_PROVIDERS e' un JSON ARRAY di provider. opts.omitRetries: true per
     // NON impostare maxRetries a livello provider (test di precedenza).
@@ -189,7 +191,7 @@ if (process.env[CHILD_FLAG] === '1') {
       baseUrl: `http://127.0.0.1:${mockPort}/mock/${scenario}`,
       model: 'mock-model',
       apiKeyEnv: 'LONEWOLF_MOCK_KEY',
-      timeoutMs: 400,
+      timeoutMs: 1500,
       maxRetries: 0,
       costPer1kInput: 0.5,
       costPer1kOutput: 1,
@@ -398,7 +400,7 @@ if (process.env[CHILD_FLAG] === '1') {
           baseUrl: `http://127.0.0.1:${deadPort}/chat`,
           model: 'm',
           apiKeyEnv: 'LONEWOLF_MOCK_KEY',
-          timeoutMs: 400,
+          timeoutMs: 1500,
           maxRetries: 0
         }
       ]),
@@ -417,7 +419,7 @@ if (process.env[CHILD_FLAG] === '1') {
         baseUrl: `http://127.0.0.1:${mockPort}/mock/error500`,
         model: 'm',
         apiKeyEnv: 'LONEWOLF_MOCK_KEY',
-        timeoutMs: 400,
+        timeoutMs: 1500,
         maxRetries: 0
       },
       {
@@ -426,7 +428,7 @@ if (process.env[CHILD_FLAG] === '1') {
         baseUrl: `http://127.0.0.1:${mockPort}/mock/ok`,
         model: 'm',
         apiKeyEnv: 'LONEWOLF_MOCK_KEY',
-        timeoutMs: 400,
+        timeoutMs: 1500,
         maxRetries: 0
       }
     ]);
