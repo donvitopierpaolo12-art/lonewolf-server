@@ -1,0 +1,61 @@
+diff --git a/tests/wait_for_server.js b/tests/wait_for_server.js
+index 12e0aeb..8f6533b 100644
+--- a/tests/wait_for_server.js
++++ b/tests/wait_for_server.js
+@@ -4,0 +5,12 @@ const start = Date.now();
++const deadline = start + timeoutMs;
++let lastError = '';
++
++function errorMessage(err) {
++  return err && err.message ? err.message : String(err);
++}
++
++function failTimeout() {
++  const detail = lastError ? ` Ultimo errore: ${lastError}` : '';
++  console.error(`Timeout: il server non ha risposto su ${url} entro ${timeoutMs}ms.${detail}`);
++  process.exitCode = 1;
++}
+@@ -6,0 +19,8 @@ async function poll() {
++  const remaining = deadline - Date.now();
++  if (remaining <= 0) {
++    failTimeout();
++    return;
++  }
++
++  const controller = new AbortController();
++  const requestTimer = setTimeout(() => controller.abort(), remaining);
+@@ -8 +28,3 @@ async function poll() {
+-    const res = await fetch(url);
++    const res = await fetch(url, { signal: controller.signal });
++    lastError = res.ok ? 'response body incomplete' : `HTTP ${res.status}`;
++    await res.arrayBuffer();
+@@ -9,0 +32,4 @@ async function poll() {
++      if (Date.now() >= deadline) {
++        failTimeout();
++        return;
++      }
+@@ -13,0 +40 @@ async function poll() {
++    console.error(`Server non pronto: HTTP ${res.status}`);
+@@ -15 +42,5 @@ async function poll() {
+-    // non ancora pronto: si riprova
++    if (!controller.signal.aborted) {
++      lastError = `network error: ${errorMessage(err)}`;
++    }
++  } finally {
++    clearTimeout(requestTimer);
+@@ -18,3 +49,3 @@ async function poll() {
+-  if (Date.now() - start > timeoutMs) {
+-    console.error(`Timeout: il server non ha risposto su ${url} entro ${timeoutMs}ms`);
+-    process.exitCode = 1;
++  const remainingAfterRequest = deadline - Date.now();
++  if (remainingAfterRequest <= 0) {
++    failTimeout();
+@@ -24 +55 @@ async function poll() {
+-  setTimeout(poll, 500);
++  setTimeout(poll, Math.min(500, remainingAfterRequest));
+@@ -27 +58,4 @@ async function poll() {
+-poll();
++poll().catch((err) => {
++  console.error(`Errore di readiness: ${errorMessage(err)}`);
++  process.exitCode = 1;
++});

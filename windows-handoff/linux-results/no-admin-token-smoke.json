@@ -1,0 +1,9 @@
+{
+  "helper_exit": 0,
+  "http_status": 200,
+  "body_status": "online",
+  "alive_before_shutdown": true,
+  "server_exit": 0,
+  "uv_handle_closing_observed": false,
+  "nota": "Test Linux senza ADMIN_TOKEN; non costituisce validazione Windows."
+}

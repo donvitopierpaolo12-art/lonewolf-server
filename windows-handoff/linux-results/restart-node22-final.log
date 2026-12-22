@@ -1,0 +1,81 @@
+{
+  "port": 40971,
+  "dataDir": "/tmp/lw-audit-restart-XYBylo",
+  "results": [
+    {
+      "cycle": 1,
+      "ready": {
+        "code": 0,
+        "signal": null,
+        "output": "Server pronto su http://127.0.0.1:40971/api/status (584ms)\n"
+      },
+      "status": "online",
+      "stopped": {
+        "code": 0,
+        "signal": null
+      },
+      "lockExists": false,
+      "stderr": ""
+    },
+    {
+      "cycle": 2,
+      "ready": {
+        "code": 0,
+        "signal": null,
+        "output": "Server pronto su http://127.0.0.1:40971/api/status (587ms)\n"
+      },
+      "status": "online",
+      "stopped": {
+        "code": 0,
+        "signal": null
+      },
+      "lockExists": false,
+      "stderr": ""
+    },
+    {
+      "cycle": 3,
+      "ready": {
+        "code": 0,
+        "signal": null,
+        "output": "Server pronto su http://127.0.0.1:40971/api/status (589ms)\n"
+      },
+      "status": "online",
+      "stopped": {
+        "code": 0,
+        "signal": null
+      },
+      "lockExists": false,
+      "stderr": ""
+    },
+    {
+      "cycle": 4,
+      "ready": {
+        "code": 0,
+        "signal": null,
+        "output": "Server pronto su http://127.0.0.1:40971/api/status (597ms)\n"
+      },
+      "status": "online",
+      "stopped": {
+        "code": 0,
+        "signal": null
+      },
+      "lockExists": false,
+      "stderr": ""
+    },
+    {
+      "cycle": 5,
+      "ready": {
+        "code": 0,
+        "signal": null,
+        "output": "Server pronto su http://127.0.0.1:40971/api/status (591ms)\n"
+      },
+      "status": "online",
+      "stopped": {
+        "code": 0,
+        "signal": null
+      },
+      "lockExists": false,
+      "stderr": ""
+    }
+  ]
+}
