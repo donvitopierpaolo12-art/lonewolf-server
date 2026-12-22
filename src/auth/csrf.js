@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const config = require('../config');
 const security = require('../security/security');
 const webSessions = require('./session');
+const { identityFromRequest } = require('./auth');
 
 // ============================================================
 // PROTEZIONE CSRF (Fase 3.2): token autenticato vincolato alla sessione.
@@ -83,12 +84,18 @@ function isMutante(method) {
 function middleware(req, res, next) {
   if (!isMutante(req.method)) return next();
 
-  // 1) Header-auth esente (cross-site non puo' impostare header personalizzati
-  //    senza preflight CORS approvato, che il server non concede). La policy
-  //    Origin/Referer non si applica: non ci sono credenziali ambientali da
-  //    abusare e i client server-to-server non inviano Origin.
+  // 1) Header-auth valido esente (cross-site non puo' impostare header
+  //    personalizzati senza preflight CORS approvato). Un header presente ma
+  //    non valido e' rifiutato, tranne /api/security/unblock che gestisce
+  //    autonomamente token e limiter dedicato.
   const viaHeader = req.get(config.auth.adminHeader) || req.get(config.auth.keyHeader);
-  if (viaHeader) return next();
+  if (viaHeader) {
+    const identity = identityFromRequest(req, { trackUsage: false });
+    if (identity.via === 'admin_token' || identity.via === 'api_key') return next();
+    if (req.path === '/api/security/unblock') return next();
+    security.noteSystemEvent('csrf_header_auth_invalido', `${req.method} ${req.path}`);
+    return res.status(401).json({ success: false, error: 'Autenticazione header non valida' });
+  }
 
   // 2) Policy Origin/Referer (richieste mutanti senza header-auth, incluse
   //    quelle anonime come il login): se il browser indica la provenienza,
