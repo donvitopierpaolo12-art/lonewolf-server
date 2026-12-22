@@ -257,9 +257,7 @@ async function avviaServer({ port, dataDir, envExtra = {} }) {
     await sleep(100);
   }
   if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  const cause = spawnError
-    ? spawnError.message
-    : `exitCode=${child.exitCode}, signal=${child.signalCode}`;
+  const cause = spawnError ? spawnError.message : `exitCode=${child.exitCode}, signal=${child.signalCode}`;
   throw new Error(
     `server su porta ${port} non raggiungibile (${cause}); stderr=${stderr.trim().slice(-1500) || '<vuoto>'}`
   );
