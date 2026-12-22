@@ -552,20 +552,26 @@ async function parteC() {
     // Genera una lezione privata e un errore provider fittizio per verificare la non-esposizione.
     await get('/api/status?q=%3Cscript%3Ex%3C%2Fscript%3E');
 
+    // R1 (FASE 5.0, F-5.0-02): /api/ai/status richiede viewer. L'anonimo riceve
+    // 401; i controlli di non-esposizione e aggregati girano sull'identita'
+    // viewer autenticata (header x-lonewolf-key, fixture di test).
     const anonStatus = await get('/api/ai/status');
-    const anonBody = anonStatus.body;
-    check('C /api/ai/status anonimo -> 200', anonStatus.status === 200);
+    check('C /api/ai/status anonimo -> 401 (R1)', anonStatus.status === 401);
+
+    const viewerStatus = await get('/api/ai/status', { 'x-lonewolf-key': 'viewer-key-123456' });
+    const anonBody = viewerStatus.body;
+    check('C /api/ai/status viewer -> 200', viewerStatus.status === 200);
     check(
-      'C status pubblico: nessuna lezione privata (campo memory items assente)',
+      'C status: nessuna lezione privata (campo memory items assente)',
       !anonBody.includes('"items"') && !anonBody.includes('"lesson"')
     );
     check(
-      'C status pubblico: nessun identificativo di sessione (context assente)',
+      'C status: nessun identificativo di sessione (context assente)',
       !anonBody.includes('"sessions"') && !anonBody.includes('"activeSessions"')
     );
-    check('C status pubblico: nessun lastError dei provider', !anonBody.includes('"lastError"'));
+    check('C status: nessun lastError dei provider', !anonBody.includes('"lastError"'));
     check(
-      'C status pubblico: aggregati necessari alla dashboard presenti',
+      'C status: aggregati necessari alla dashboard presenti',
       anonBody.includes('"mode"') && anonBody.includes('"totals"') && anonBody.includes('"memoryTotal"')
     );
 
@@ -583,7 +589,7 @@ async function parteC() {
 
     // Il primo flush contiene solo 'retry:'; l'evento snapshot arriva nel flush successivo.
     const sse = await new Promise((resolve, reject) => {
-      const req = http.get(`${BASE}/api/events`, (res) => {
+      const req = http.get(`${BASE}/api/events`, { headers: { 'x-lonewolf-key': 'viewer-key-123456' } }, (res) => {
         let data = '';
         res.on('data', (c) => {
           data += c;

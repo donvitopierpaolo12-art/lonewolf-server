@@ -168,6 +168,68 @@ for (const riga of esitoA2.out.split('\n')) {
 }
 check('A2.4 parte A2 completata senza errori', esitoA2.code === 0);
 
+// ================= PARTE A3: ROTAZIONE HMAC A -> B + previous A =================
+
+console.log('--- A3: MODULO BACKUP (rotazione HMAC) ---');
+
+const scriptA3 = `
+const backup = require('./src/persist/backup');
+const config = require('./src/config');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const out = [];
+const t = (nome, ok) => out.push((ok ? 'PASS' : 'FAIL') + ' ' + nome);
+const keyA = config.persist.hmacKey.value;
+const keyB = 'chiave-hmac-rotata-B-di-test-lunga-32-caratteri';
+const crea = backup.creaBackup();
+t('A3.1 backup creato con chiave A', crea.ok === true);
+const file = path.join(backup.BACKUP_DIR, crea.id + '.json');
+const originalRaw = fs.readFileSync(file, 'utf8');
+const busta = JSON.parse(originalRaw);
+config.persist.hmacKey = { value: keyB, invalid: null };
+config.persist.hmacKeyPrevious = { value: keyA, invalid: null };
+const rotated = backup.verifica(crea.id);
+t('A3.2 backup A accettato con B + previous A', rotated.ok === true);
+const tampered = { ...busta, hmac: '0'.repeat(64) };
+fs.writeFileSync(file, JSON.stringify(tampered));
+t('A3.3 busta manomessa rifiutata durante rotazione', backup.verifica(crea.id).ok === false);
+fs.writeFileSync(file, originalRaw);
+const stagedState = path.join(config.persist.dir, 'state.json.staged');
+const stagedAnchor = path.join(config.persist.dir, 'anchor.json.staged');
+fs.writeFileSync(stagedState, JSON.stringify(busta.state));
+fs.writeFileSync(stagedAnchor, JSON.stringify(busta.anchor));
+const stagedAt = new Date().toISOString();
+const marker = { format: 1, id: crea.id, stagedAt };
+const sign = (value, key) => crypto.createHmac('sha256', key).update(JSON.stringify(value)).digest('hex');
+marker.hmac = sign({ id: marker.id, stagedAt: marker.stagedAt }, keyA);
+const markerFile = path.join(config.persist.dir, 'restore-marker.json');
+fs.writeFileSync(markerFile, JSON.stringify({ ...marker, hmac: '0'.repeat(64) }));
+const rejected = backup.applicaRipristinoSePianificato();
+t('A3.4 marker manomesso rifiutato durante rotazione', rejected.aborted === true);
+fs.writeFileSync(markerFile, JSON.stringify(marker));
+const applied = backup.applicaRipristinoSePianificato();
+t('A3.5 marker A accettato con B + previous A e restore applicato', applied.applied === true);
+console.log(out.join('\\n'));
+process.exit(out.some((l) => l.startsWith('FAIL')) ? 1 : 0);
+`;
+const esitoA3 = runNode(scriptA3, { PERSIST_HMAC_KEY_PREVIOUS: '' });
+for (const riga of esitoA3.out.split('\n')) {
+  if (riga.startsWith('PASS') || riga.startsWith('FAIL')) {
+    const [stato, ...resto] = riga.split(' ');
+    check(resto.join(' '), stato === 'PASS');
+  }
+}
+check(
+  'A3.6 parte A3 completata senza errori',
+  esitoA3.code === 0,
+  esitoA3.out
+    .split('\n')
+    .filter((l) => l.includes('Error'))
+    .join(' | ')
+    .slice(0, 200)
+);
+
 // ================= INFRASTRUTTURA SERVER =================
 
 function request(port, method, reqPath, { headers = {}, body = null } = {}) {

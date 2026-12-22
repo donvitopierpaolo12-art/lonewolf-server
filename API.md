@@ -13,14 +13,14 @@ Ruoli: `viewer` (lettura aree protette) < `operator` (esecuzione AI/tool/task) <
 
 ## API storiche (Fasi 1-5)
 
-| Metodo | Endpoint | Descrizione |
-| ------ | -------- | ----------- |
-| GET | `/api/status` | Stato, uptime, timestamp |
-| GET | `/api/time` | Data/ora ISO, it-IT, unix |
-| GET | `/api/metrics` | Metriche reali + snapshot sicurezza |
-| GET | `/api/security` | Protezioni, contatori, blocchi, eventi |
-| GET | `/api/events` | Flusso SSE (snapshot, metrics, security, agents) |
-| GET | `/api/agents` | Stato CORE e GUARD, registro, comunicazioni |
+| Metodo | Endpoint | Ruolo | Descrizione |
+| ------ | -------- | ----- | ----------- |
+| GET | `/api/status` | pubblico | Stato, uptime, timestamp |
+| GET | `/api/time` | pubblico | Data/ora ISO, it-IT, unix |
+| GET | `/api/metrics` | viewer | Metriche reali + snapshot sicurezza |
+| GET | `/api/security` | viewer | Protezioni, contatori, blocchi, eventi |
+| GET | `/api/events` | viewer | Flusso SSE (snapshot, metrics, security, agents); richiede sessione/chiave |
+| GET | `/api/agents` | viewer | Stato CORE e GUARD, registro, comunicazioni |
 | POST | `/api/security/unblock` | Sblocco IP (admin; IPv4 e IPv6) |
 | POST | `/api/security/keys/create` | Crea una nuova API key a runtime (admin; Fase 20; valore mostrato UNA sola volta) |
 | POST | `/api/security/keys/reload` | Ricarica le API key dall'ambiente senza riavvio (admin; Fase 19) |
@@ -73,8 +73,8 @@ identita (`MUTATION_MAX`/`MUTATION_WINDOW_MS`).
 
 | Metodo | Endpoint | Ruolo | Descrizione |
 | ------ | -------- | ----- | ----------- |
-| GET | `/api/ai/status` | pubblico | Modalita, statistiche, provider, token, costi, memoria |
-| POST | `/api/ai/reason` | operator | `{goal, sessionId?, correction?}` -> risultato con audit trail |
+| GET | `/api/ai/status` | viewer | Modalita, statistiche, provider, token, costi, memoria |
+| POST | `/api/ai/reason` | operator | `{goal, sessionId?, correction?}` -> risultato con audit trail; `goal` deve essere stringa (400 se non-stringa), max `goalMaxChars` (default 8000, 413 oltre) |
 | GET | `/api/ai/memory?limit=N` | viewer | Lezioni in memoria controllata |
 | POST | `/api/ai/memory/clear` | admin | Azzera la memoria |
 
@@ -82,7 +82,7 @@ identita (`MUTATION_MAX`/`MUTATION_WINDOW_MS`).
 
 | Metodo | Endpoint | Ruolo | Descrizione |
 | ------ | -------- | ----- | ----------- |
-| GET | `/api/orchestrator/status` | pubblico | Statistiche, specialisti, cronologia, limiti |
+| GET | `/api/orchestrator/status` | viewer | Statistiche, specialisti, cronologia, limiti |
 | POST | `/api/orchestrator/task` | operator | `{description}` -> steps eseguiti con esito verificato |
 | POST | `/api/orchestrator/plan` | operator | `{description}` -> piano di task con dipendenze, priorita e agente assegnato (Fase 15.2) |
 | GET | `/api/orchestrator/plans/:planId` | viewer | Piano con stato dei task e prossimi task pronti |
@@ -136,7 +136,7 @@ resta `Unverified` con il motivo registrato.
 
 | Metodo | Endpoint | Ruolo | Descrizione |
 | ------ | -------- | ----- | ----------- |
-| GET | `/api/tools` | pubblico | Registry, statistiche, audit, kill switch |
+| GET | `/api/tools` | viewer | Registry, statistiche, audit, kill switch |
 | POST | `/api/tools/:name/execute` | operator | `{args, confirmationId?}`; i tool `high` senza `confirmationId` rispondono 409 con una richiesta di conferma |
 | GET | `/api/tools/confirmations` | admin | Richieste attive (pending/approved) e cronologia |
 | POST | `/api/tools/confirmations/:id/confirm` | admin | Approva: `pending -> approved` (NON esegue il tool) |
@@ -211,9 +211,9 @@ approvata o gia rifiutata; `409` richiesta di conferma necessaria.
 
 | Metodo | Endpoint | Descrizione |
 | ------ | -------- | ----------- |
-| GET | `/api/monitoring` | Vista aggregata server/agenti/AI/tool/alert |
-| GET | `/api/monitoring/prometheus` | Export Prometheus (`text/plain; version=0.0.4`) |
-| GET | `/api/monitoring/alerts` | Alert engine con deduplica |
+| GET | `/api/monitoring` | viewer | Vista aggregata server/agenti/AI/tool/alert |
+| GET | `/api/monitoring/prometheus` | viewer | Export Prometheus (`text/plain; version=0.0.4`) |
+| GET | `/api/monitoring/alerts` | viewer | Alert engine con deduplica |
 
 ## Eventi SSE (tipi)
 

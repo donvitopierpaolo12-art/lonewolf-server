@@ -142,7 +142,8 @@ function current_() {
 
 function start() {
   if (timer) return;
-  sample();
+  const snapshot = sample();
+  eventBus.publish('metrics', snapshot);
   timer = setInterval(() => {
     const snapshot = sample();
     eventBus.publish('metrics', snapshot);

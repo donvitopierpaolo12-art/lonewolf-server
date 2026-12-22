@@ -15,7 +15,7 @@ function check(name, condition, detail = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function get(path, headers = {}) {
-  return fetch(BASE + path, { headers, redirect: 'manual' });
+  return fetch(BASE + path, { headers: { ...OBS, ...headers }, redirect: 'manual' });
 }
 
 async function post(path, headers = {}, body) {
@@ -23,6 +23,7 @@ async function post(path, headers = {}, body) {
 }
 
 const ADMIN = { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' };
+const OBS = { 'x-lonewolf-key': process.env.OBS_KEY || 'lw-integration-key' };
 
 async function main() {
   console.log('--- 1. API FONDAMENTALI (regressione Fase 1) ---');
@@ -99,8 +100,8 @@ async function main() {
   console.log('--- 3. SSE /api/events ---');
   const controller = new AbortController();
   const sse = await fetch(BASE + '/api/events', {
-    signal: controller.signal,
-    headers: { Accept: 'text/event-stream' }
+    headers: { ...OBS, Accept: 'text/event-stream' },
+    signal: controller.signal
   });
   check(
     'SSE -> 200 text/event-stream',
@@ -280,8 +281,8 @@ async function main() {
   console.log('--- 8. SSE MULTIPLA E ESTINZIONE CONTEGGI ---');
   const c1 = new AbortController();
   const c2 = new AbortController();
-  const s1 = fetch(BASE + '/api/events', { signal: c1.signal });
-  const s2 = fetch(BASE + '/api/events', { signal: c2.signal });
+  const s1 = fetch(BASE + '/api/events', { signal: c1.signal, headers: OBS });
+  const s2 = fetch(BASE + '/api/events', { signal: c2.signal, headers: OBS });
   const [r1, r2] = await Promise.all([s1, s2]);
   await sleep(500);
   check('due sessioni SSE simultanee -> 200', r1.status === 200 && r2.status === 200);
@@ -291,6 +292,35 @@ async function main() {
   res = await get('/api/metrics');
   body = await res.json();
   check('conteggio client torna a 0 dopo chiusura', body.sseClients === 0, `sseClients=${body.sseClients}`);
+
+  console.log('--- 9. AI REASON INPUT CONTRACT ---');
+  const reason = async (payload) => {
+    const response = await post('/api/ai/reason', ADMIN, JSON.stringify(payload));
+    return { status: response.status, body: await response.json() };
+  };
+  const validGoal = await reason({ goal: 'Analizza lo stato del servizio' });
+  check('AI reason: goal stringa valida -> 200', validGoal.status === 200 && validGoal.body.success === true);
+  const validText = await reason({ text: 'Analizza il fallback testuale' });
+  check('AI reason: text stringa valida -> 200', validText.status === 200 && validText.body.success === true);
+  for (const [name, value] of [
+    ['array', ['non', 'una', 'stringa']],
+    ['object', { valore: 'non una stringa' }],
+    ['number', 42],
+    ['null', null]
+  ]) {
+    const invalid = await reason({ goal: value, text: 'fallback valido' });
+    check(`AI reason: goal ${name} non stringa + text valido -> 400`, invalid.status === 400);
+  }
+  const invalidText = await reason({ goal: 'goal valido', text: { non: 'stringa' } });
+  check('AI reason: text non stringa fornito -> 400', invalidText.status === 400);
+  const emptyGoal = await reason({ goal: '', text: '' });
+  check('AI reason: goal e text vuoti -> 400', emptyGoal.status === 400);
+  const blankGoal = await reason({ goal: '   ', text: '   ' });
+  check('AI reason: goal e text solo spazi -> 400', blankGoal.status === 400);
+  const maxGoal = await reason({ goal: 'x'.repeat(8000) });
+  check('AI reason: goal al limite 8000 -> 200', maxGoal.status === 200);
+  const overGoal = await reason({ goal: 'x'.repeat(8001) });
+  check('AI reason: goal oltre il limite 8000 -> 413', overGoal.status === 413);
 
   console.log('');
   console.log(`RISULTATO: ${passed} PASS, ${failed} FAIL`);

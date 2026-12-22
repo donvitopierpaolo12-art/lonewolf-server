@@ -19,7 +19,12 @@ const ENV = {
   RATE_WINDOW_MS: '60000',
   BLOCK_DURATION_MS: '600000',
   SUSPICIOUS_THRESHOLD: '50',
-  STATE_SAVE_MS: '1000'
+  STATE_SAVE_MS: '1000',
+  // R1 (FASE 5.0, F-5.0-02): identita' viewer di test per gli endpoint protetti
+  // (/api/security, /api/metrics, /api/agents, /api/events). La lettura SSE usa
+  // la chiave API, non l'ADMIN_TOKEN: la policy F-4.8-05 vieta SSE alle
+  // identita' admin-token (fail-closed).
+  LONEWOLF_API_KEYS: JSON.stringify({ 'lw-restart-viewer-TESTKEY': 'viewer' })
 };
 
 let pass = 0;
@@ -35,6 +40,7 @@ function check(name, ok, extra = '') {
 }
 
 const ADMIN_HEADERS = { 'Content-Type': 'application/json', 'x-lonewolf-admin': 'lw-admin-TEST' };
+const VIEWER_HEADERS = { 'x-lonewolf-key': 'lw-restart-viewer-TESTKEY' };
 
 async function adminUnblock() {
   const res = await fetch(`${BASE}/api/security/unblock`, {
@@ -118,7 +124,7 @@ async function burst(n) {
 }
 
 async function readFirstEvent() {
-  const res = await fetch(`${BASE}/api/events`);
+  const res = await fetch(`${BASE}/api/events`, { headers: VIEWER_HEADERS });
   const reader = res.body.getReader();
   let text = '';
   while (text.length < 100) {
@@ -138,10 +144,10 @@ async function main() {
   const statuses1 = await burst(10);
   check('rate limit: 429 durante il burst', statuses1.includes(429), `[${statuses1.join(',')}]`);
   check('admin-unblock raggiungibile con sorgente bloccata', (await adminUnblock()) === 200);
-  const sec1 = await (await fetch(`${BASE}/api/security`)).json();
+  const sec1 = await (await fetch(`${BASE}/api/security`, { headers: VIEWER_HEADERS })).json();
   check('contatore blocchi attivo in boot1', sec1.counters.blocksIssued >= 1, `issued=${sec1.counters.blocksIssued}`);
-  const m1 = await (await fetch(`${BASE}/api/metrics`)).json();
-  const a1 = await (await fetch(`${BASE}/api/agents`)).json();
+  const m1 = await (await fetch(`${BASE}/api/metrics`, { headers: VIEWER_HEADERS })).json();
+  const a1 = await (await fetch(`${BASE}/api/agents`, { headers: VIEWER_HEADERS })).json();
   check('registro GUARD attivo in boot1', a1.guard.registrySize >= 1 && a1.registryAnchored === true);
   const e1 = await readFirstEvent();
   check(
@@ -169,19 +175,19 @@ async function main() {
     `retryAfterMs=${blockedBody.retryAfterMs}`
   );
   check('admin-unblock in boot2', (await adminUnblock()) === 200);
-  const sec2 = await (await fetch(`${BASE}/api/security`)).json();
+  const sec2 = await (await fetch(`${BASE}/api/security`, { headers: VIEWER_HEADERS })).json();
   check(
     'contatori cumulativi ripristinati',
     sec2.counters.blocksIssued > sec1.counters.blocksIssued,
     `boot1=${sec1.counters.blocksIssued} -> boot2=${sec2.counters.blocksIssued}`
   );
-  const m2 = await (await fetch(`${BASE}/api/metrics`)).json();
+  const m2 = await (await fetch(`${BASE}/api/metrics`, { headers: VIEWER_HEADERS })).json();
   check(
     'contatore richieste ripristinato',
     m2.requests.total >= m1.requests.total,
     `boot1=${m1.requests.total} -> boot2=${m2.requests.total}`
   );
-  const a2 = await (await fetch(`${BASE}/api/agents`)).json();
+  const a2 = await (await fetch(`${BASE}/api/agents`, { headers: VIEWER_HEADERS })).json();
   check(
     'catena GUARD proseguita oltre il riavvio',
     a2.guard.registrySize > a1.guard.registrySize,
@@ -204,7 +210,7 @@ async function main() {
     typeof fs.readFileSync(path.join(DATA_DIR, 'state.json'), 'utf8') === 'string'
   );
   const boot3 = await startServer();
-  const a3 = await (await fetch(`${BASE}/api/agents`)).json();
+  const a3 = await (await fetch(`${BASE}/api/agents`, { headers: VIEWER_HEADERS })).json();
   check(
     'catena GUARD valida al terzo avvio',
     a3.registryAnchored === true && a3.guard.registrySize > a2.guard.registrySize,

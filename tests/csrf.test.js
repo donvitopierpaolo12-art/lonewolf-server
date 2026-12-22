@@ -101,7 +101,12 @@ function request(port, method, reqPath, { headers = {}, body = null } = {}) {
         let data = '';
         res.on('data', (c) => (data += c));
         res.on('end', () =>
-          resolve({ status: res.statusCode, body: data, setCookie: res.headers['set-cookie'] || [] })
+          resolve({
+            status: res.statusCode,
+            body: data,
+            setCookie: res.headers['set-cookie'] || [],
+            headers: res.headers
+          })
         );
       }
     );
@@ -182,7 +187,11 @@ async function loginViewer(port) {
 
 async function parteB() {
   console.log('--- B: CSRF E2E — CASI OBBLIGATORI ---');
-  server = await avviaServer({ port: PORTA, dataDir: dirServer });
+  server = await avviaServer({
+    port: PORTA,
+    dataDir: dirServer,
+    envExtra: { CORS_ORIGIN: 'http://dashboard.example' }
+  });
   const viewer = await loginViewer(PORTA);
   const cookie = cookieDaValore(viewer.token);
 
@@ -241,6 +250,30 @@ async function parteB() {
   });
   check('B9 richiesta via header auth ESENTE da CSRF (anche con Origin esterna)', headerAuth.status === 200);
 
+  const invalidHeaderViewer = await loginViewer(PORTA);
+  const invalidHeaderCookie = cookieDaValore(invalidHeaderViewer.token);
+  const invalidAdmin = await request(PORTA, 'POST', '/api/auth/logout', {
+    headers: { ...invalidHeaderCookie, 'x-lonewolf-admin': 'invalid-admin', Origin: 'http://evil.example' },
+    body: {}
+  });
+  check('B9a header admin invalido + cookie valido + Origin esterna -> 401', invalidAdmin.status === 401);
+  const invalidKey = await request(PORTA, 'POST', '/api/auth/logout', {
+    headers: { ...invalidHeaderCookie, 'x-lonewolf-key': 'invalid-key', Origin: 'http://evil.example' },
+    body: {}
+  });
+  check('B9b header API key invalido + cookie valido + Origin esterna -> 401', invalidKey.status === 401);
+  const sessionPreserved = await request(PORTA, 'GET', '/api/auth/session', { headers: invalidHeaderCookie });
+  check('B9c header invalido non revoca la sessione cookie', sessionPreserved.status === 200);
+  const unblockInvalid = await request(PORTA, 'POST', '/api/security/unblock', {
+    headers: { ...invalidHeaderCookie, 'x-lonewolf-admin': 'invalid-admin', Origin: 'http://evil.example' },
+    body: { ip: '127.0.0.1' }
+  });
+  check(
+    'B9d header invalido su unblock raggiunge il limiter dedicato',
+    unblockInvalid.status === 401 &&
+      JSON.parse(unblockInvalid.body).error === 'Token amministratore mancante o non valido'
+  );
+
   // GET mai soggetti a CSRF (sessione fresca: quella di viewer e' stata
   // revocata dal logout di B8).
   const getViewer = await loginViewer(PORTA);
@@ -250,6 +283,20 @@ async function parteB() {
   check('B10 GET con sessione senza CSRF -> mai bloccato', getSenzaToken.status === 200);
   const preflight = await request(PORTA, 'OPTIONS', '/api/auth/logout');
   check('B10 preflight OPTIONS mai bloccato', preflight.status === 204);
+  const corsPreflight = await request(PORTA, 'OPTIONS', '/api/auth/logout', {
+    headers: {
+      Origin: 'http://dashboard.example',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type,x-lonewolf-csrf'
+    }
+  });
+  check('B10 CORS preflight OPTIONS -> 204', corsPreflight.status === 204);
+  check(
+    'B10 CORS preflight allows x-lonewolf-csrf',
+    String(corsPreflight.headers['access-control-allow-headers'] || '')
+      .toLowerCase()
+      .includes('x-lonewolf-csrf')
+  );
 
   // Token CSRF MAI nei cookie (solo nel corpo della risposta).
   const relogin = await loginViewer(PORTA);

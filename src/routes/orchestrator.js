@@ -7,7 +7,7 @@ const security = require('../security/security');
 
 const router = express.Router();
 
-router.get('/status', (req, res) => {
+router.get('/status', requireRole('viewer'), (req, res) => {
   res.json({ success: true, ...orchestrator.snapshot() });
 });
 

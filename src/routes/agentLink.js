@@ -179,7 +179,7 @@ router.post('/commands/:id/cancel', requireRole('admin'), (req, res) => {
 // --- CANALE AGENTE (richieste firmate Ed25519) --------------------------------
 
 function corpoRaw(req) {
-  return Buffer.concat(req.rawBodyChunks || []).toString('utf8');
+  return Buffer.concat(req.rawBodyChunks || []);
 }
 
 router.get('/commands/poll', (req, res) => {
